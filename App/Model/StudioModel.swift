@@ -197,7 +197,10 @@ final class StudioModel {
     /// For sliders: changes show at once, and the whole drag becomes one undo step.
     func editLive(_ change: (inout AnimDocument) -> Void) {
         if editStart == nil { editStart = document }
-        change(&document)
+        // Work on a copy: `change` may read the model, which is fatal while `document` itself is being modified.
+        var next = document
+        change(&next)
+        document = next
         canvasChanged()
     }
 

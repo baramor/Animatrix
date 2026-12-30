@@ -35,9 +35,18 @@ final class StudioUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Add Key"].waitForExistence(timeout: 5), "in between there is no key")
         shot("motion")
         at(0.9, 0.6).press(forDuration: 0.05, thenDragTo: at(0.9, 0.2))
+        shot("timing")
+        // Pivot: the crosshair in the middle of the path.
+        at(0.576, 0.386).press(forDuration: 0.1, thenDragTo: at(0.5, 0.6))
+        shot("pivot")
+        // Two drags below the curve bring the graph into view.
+        at(0.77, 0.3).press(forDuration: 0.05, thenDragTo: at(0.77, 0.02))
+        at(0.77, 0.45).press(forDuration: 0.05, thenDragTo: at(0.77, 0.1))
         shot("graph")
         app.buttons["Undo"].tap()
         app.buttons["Redo"].tap()
+        at(0.77, 0.2).press(forDuration: 0.05, thenDragTo: at(0.77, 0.65))
+        at(0.77, 0.2).press(forDuration: 0.05, thenDragTo: at(0.77, 0.65))
         app.buttons["Camera"].firstMatch.tap()
         app.buttons["Add Camera"].tap()
         XCTAssertTrue(app.buttons["Look through camera"].waitForExistence(timeout: 5), "the camera has its own track")
@@ -46,7 +55,11 @@ final class StudioUITests: XCTestCase {
         app.buttons["Look through camera"].firstMatch.tap()
         app.buttons["Motion"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Leave camera view"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Play"].tap()
         shot("through_camera")
+        app.buttons["Stop"].tap()
+        app.buttons["Leave camera view"].firstMatch.tap()
+        XCTAssertEqual(app.state, .runningForeground)
     }
 
     func testDrawWithTouches() {
