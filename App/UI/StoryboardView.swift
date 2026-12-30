@@ -42,6 +42,7 @@ struct StoryboardView: View {
                     .buttonStyle(PressStyle())
                 }
                 .padding(24)
+                .background { Color.clear.contentShape(Rectangle()).onTapGesture(perform: hideKeyboard) }
             }
             .scrollDismissesKeyboard(.interactively)
         }
@@ -107,6 +108,7 @@ struct StoryboardView: View {
     }
 
     private func play(from start: Int) {
+        hideKeyboard()
         guard film.save() else { return }
         do { player = Playing(playback: FilmPlayback(try FilmReel(film.film, store: film.store)), start: start) } catch { film.problem = error.localizedDescription }
     }
@@ -136,6 +138,8 @@ struct StoryboardView: View {
         Task { try? await Task.sleep(for: .milliseconds(450)); isPicking = true }
     }
 }
+
+@MainActor private func hideKeyboard() { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
 
 extension URL: @retroactive Identifiable { public var id: String { absoluteString } }
 
@@ -208,7 +212,7 @@ private struct SceneCard: View {
             .background(Theme.backdrop.opacity(0.7), in: RoundedRectangle(cornerRadius: 8))
     }
     private func chip(_ title: String, _ symbol: String, _ label: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button { hideKeyboard(); action() } label: {
             Label(title, systemImage: symbol).font(.footnote.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8).monospacedDigit()
                 .frame(maxWidth: .infinity, minHeight: 36).background(Theme.raised, in: RoundedRectangle(cornerRadius: 8))
         }

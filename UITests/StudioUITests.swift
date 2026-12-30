@@ -167,6 +167,7 @@ final class StudioUITests: XCTestCase {
         action.typeText("The ball bounces in")
         shot("scene_typing")
         app.buttons["Length of Scene 2"].firstMatch.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "the keyboard gets out of the way")
         if app.switches["Set the length"].waitForExistence(timeout: 5) { app.switches["Set the length"].switches.firstMatch.tap() }
         shot("scene_length")
         at(0.5, 0.95).tap()
