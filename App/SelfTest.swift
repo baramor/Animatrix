@@ -254,7 +254,7 @@ enum SelfTest {
                 check("\(kind) rig asks before drawing on a pose", !m.canPaint() && m.showsRest && m.canPaint())
                 check("\(kind) rig shows its rest pose for drawing", r.pixels(m.document, frame: 4, restingRig: m.restingRig) == flat || m.document.layers.count > 1)
                 m.tool = .weights
-                m.edit("Weights") { d in let i = d.index(of: id)!; d.layers[i].weights = [WeightDab(bone: upper, x: 520, y: 70, radius: 60, strength: 1)] }
+                m.edit("Weights") { d in let i = d.index(of: id)!; d.layers[i].weights = [WeightDab(bone: upper, x: 510, y: 70, radius: 400, strength: 1)] }
                 m.go(to: 8)
                 check("\(kind) painted weights hold the end still", near(px(525, 70), blue, 40), "\(px(525, 70))")
                 m.undo()

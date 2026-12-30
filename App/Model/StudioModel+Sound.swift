@@ -72,6 +72,11 @@ extension StudioModel {
         if selectedClipID == id { selectedClipID = nil }
     }
 
+    func deleteTrack(_ id: UUID) {
+        editAudio("Delete Sound") { $0.removeAll { $0.id == id } }
+        if currentFrame >= document.frameCount { go(to: document.frameCount - 1) }
+    }
+
     // MARK: Recording
 
     func toggleRecording() {

@@ -131,7 +131,7 @@ final class StudioUITests: XCTestCase {
         shot("rig_bones")
         app.buttons["Pose"].firstMatch.tap()
         // Pull the right hand up.
-        at(0.597, 0.42).press(forDuration: 0.1, thenDragTo: at(0.62, 0.2))
+        at(0.58, 0.4455).press(forDuration: 0.1, thenDragTo: at(0.64, 0.22))
         XCTAssertTrue(app.buttons["Delete Pose"].waitForExistence(timeout: 5), "posing adds a key")
         shot("rig_posed")
         app.buttons["Undo"].tap()
@@ -147,6 +147,37 @@ final class StudioUITests: XCTestCase {
         sleep(1)
         app.buttons["Stop"].tap()
         XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    /// Hold to delete, and scrub by swiping anywhere on the tracks.
+    func testTimelineTouchSound() {
+        let playhead = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Playhead, frame'")).firstMatch
+        XCTAssertTrue(playhead.waitForExistence(timeout: 10))
+        let clip = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Sound Voice'")).firstMatch
+        XCTAssertTrue(clip.waitForExistence(timeout: 20))
+        at(0.3, 0.88).press(forDuration: 0.02, thenDragTo: at(0.55, 0.88))
+        XCTAssertNotEqual(playhead.label, "Playhead, frame 1", "swiping across the tracks scrubs")
+        let there = playhead.label
+        shot("scrubbed")
+        at(0.4, 0.82).press(forDuration: 0.9)
+        XCTAssertTrue(app.buttons["Delete Sound"].waitForExistence(timeout: 5), "holding a sound offers to delete it")
+        shot("hold_menu")
+        app.buttons["Delete Sound"].firstMatch.tap()
+        XCTAssertTrue(clip.waitForNonExistence(timeout: 5), "the sound is gone")
+        app.buttons["Undo"].tap()
+        XCTAssertTrue(clip.waitForExistence(timeout: 5), "undo brings it back")
+        // Two keys on a layer, then hold the row to clear them.
+        app.buttons["Move and animate"].tap()
+        app.buttons["Motion"].firstMatch.tap()
+        app.buttons["Add Key"].firstMatch.tap()
+        app.buttons["Forward one frame"].tap()
+        app.buttons["Add Key"].firstMatch.tap()
+        let key = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Key at frame'")).firstMatch
+        XCTAssertTrue(key.waitForExistence(timeout: 5))
+        key.press(forDuration: 0.9)
+        XCTAssertTrue(app.buttons["Delete All Keys"].waitForExistence(timeout: 5), "holding a key offers to delete them all, \(there)")
+        app.buttons["Delete All Keys"].firstMatch.tap()
+        XCTAssertTrue(key.waitForNonExistence(timeout: 5), "every key is gone")
     }
 
     func testDrawWithTouches() {

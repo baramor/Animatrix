@@ -131,7 +131,7 @@ struct TimelineTracks: View {
     let cell: Double
     @State private var offset = CGPoint.zero
 
-    static let names: CGFloat = 156, ruler: CGFloat = 26, row: CGFloat = 46, keys: CGFloat = 26
+    static let names: CGFloat = 156, ruler: CGFloat = 36, row: CGFloat = 46, keys: CGFloat = 26
 
     /// Layers with movement get a second strip for their keys.
     static func height(_ layer: AnimLayer) -> CGFloat { row + (layer.motion?.isEmpty ?? true ? 0 : keys) }
@@ -180,6 +180,7 @@ struct TimelineTracks: View {
                         Theme.bar.frame(width: Self.names, height: Self.ruler).offset(x: offset.x, y: offset.y)
                     }
                     .frame(width: width, height: height, alignment: .topLeading)
+                    .background(TimelineScrubber(model: model, cell: cell))
                     .background(GeometryReader { g in
                         let f = g.frame(in: .named("tracks"))
                         Color.clear.preference(key: ScrollOffsetKey.self, value: CGPoint(x: max(0, -f.minX), y: max(0, -f.minY)))
@@ -207,6 +208,9 @@ struct TimelineTracks: View {
         .overlay(alignment: .bottom) { Theme.line.frame(height: 1) }
         .contentShape(Rectangle())
         .onTapGesture { model.activate(.rig(rig.id)) }
+        .contextMenu {
+            Button("Delete All Poses", systemImage: "trash", role: .destructive) { model.deleteAllKeys(of: .rig(rig.id)) }.disabled(rig.keys.isEmpty)
+        }
     }
 
     private func soundName(_ track: AudioTrack) -> some View {
@@ -223,6 +227,7 @@ struct TimelineTracks: View {
         .overlay(alignment: .bottom) { Theme.line.frame(height: 1) }
         .contentShape(Rectangle())
         .onTapGesture { model.selectedClipID = track.clips.first?.id }
+        .contextMenu { Button("Delete Sound", systemImage: "trash", role: .destructive) { model.deleteTrack(track.id) } }
     }
 
     private var cameraName: some View {
@@ -240,6 +245,10 @@ struct TimelineTracks: View {
         .overlay(alignment: .bottom) { Theme.line.frame(height: 1) }
         .contentShape(Rectangle())
         .onTapGesture { model.editsCamera = true }
+        .contextMenu {
+            Button("Delete All Camera Keys", systemImage: "diamond", role: .destructive) { model.deleteAllKeys(of: .camera) }.disabled(model.document.camera?.motion.isEmpty ?? true)
+            Button("Remove Camera", systemImage: "trash", role: .destructive) { model.removeCamera() }
+        }
     }
 
     private func name(_ layer: AnimLayer) -> some View {
@@ -260,6 +269,13 @@ struct TimelineTracks: View {
         .overlay(alignment: .bottom) { Theme.line.frame(height: 1) }
         .contentShape(Rectangle())
         .onTapGesture { model.activate(MotionTarget.layer(layer.id)) }
+        .contextMenu {
+            Button("Duplicate Layer", systemImage: "plus.square.on.square") { model.duplicateLayer(layer.id) }
+            if !(layer.motion?.isEmpty ?? true) {
+                Button("Delete All Movement Keys", systemImage: "diamond", role: .destructive) { model.deleteAllKeys(of: .layer(layer.id)) }
+            }
+            Button("Delete Layer", systemImage: "trash", role: .destructive) { model.deleteLayer(layer.id) }
+        }
     }
 }
 
@@ -280,7 +296,7 @@ private struct FollowPlayhead: View {
     let model: StudioModel
     let scroller: ScrollViewProxy
     var body: some View {
-        Color.clear.onChange(of: model.currentFrame) { if !model.isPlaying { scroller.scrollTo("playhead") } }
+        Color.clear.onChange(of: model.currentFrame) { if !model.isPlaying && !model.isScrubbing { scroller.scrollTo("playhead") } }
     }
 }
 
@@ -319,17 +335,18 @@ private struct Ruler: View {
                     context.fill(Path(CGRect(x: x, y: second ? 0 : size.height - 10, width: 1, height: size.height)), with: .color(.white.opacity(second ? 0.28 : 0.13)))
                 }
                 if labelled {
-                    context.draw(Text("\(frame + 1)").font(.system(size: 10)).monospacedDigit().foregroundStyle(Theme.dim), at: CGPoint(x: x + 4, y: 9), anchor: .leading)
+                    context.draw(Text("\(frame + 1)").font(.system(size: 10)).monospacedDigit().foregroundStyle(Theme.dim), at: CGPoint(x: x + 4, y: 13), anchor: .leading)
                 }
             }
         }
         .frame(width: width, height: TimelineTracks.ruler)
         .overlay(alignment: .topLeading) { RulerKnob(model: model, cell: cell) }
         .contentShape(Rectangle())
-        .highPriorityGesture(DragGesture(minimumDistance: 0).onChanged {
+        // Dragging is handled by TimelineScrubber, here and on the tracks below.
+        .onTapGesture { p in
             model.stop()
-            model.scrub(to: Int(($0.location.x / cell).rounded(.down)))
-        })
+            model.scrub(to: Int((p.x / cell).rounded(.down)))
+        }
         .accessibilityElement()
         .accessibilityLabel("Playhead, frame \(model.currentFrame + 1)")
         .accessibilityAdjustableAction { model.step($0 == .increment ? 1 : -1) }
@@ -340,11 +357,11 @@ private struct RulerKnob: View {
     let model: StudioModel
     let cell: Double
     var body: some View {
-        Text(verbatim: "\(model.currentFrame + 1)").font(.system(size: 10, weight: .bold)).monospacedDigit().foregroundStyle(.white)
+        Text(verbatim: "\(model.currentFrame + 1)").font(.system(size: 12, weight: .bold)).monospacedDigit().foregroundStyle(.white)
             .fixedSize()
-            .frame(width: max(24, cell), height: 16)
-            .background(Theme.playhead, in: RoundedRectangle(cornerRadius: 4))
-            .offset(x: CGFloat(model.currentFrame) * cell + (cell - max(24, cell)) / 2, y: 4)
+            .frame(width: max(32, cell), height: 24)
+            .background(Theme.playhead, in: RoundedRectangle(cornerRadius: 6))
+            .offset(x: CGFloat(model.currentFrame) * cell + (cell - max(32, cell)) / 2, y: 4)
             .allowsHitTesting(false)
     }
 }
@@ -391,16 +408,20 @@ private struct KeyRow: View {
     let cell: Double
     let width: CGFloat
     let height: CGFloat
+    @State private var shift = 0.0
+    @State private var isLifted = false
+    @State private var showsMenu = false
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            Theme.accent.opacity(0.05)
+            Theme.accent.opacity(isLifted ? 0.16 : 0.05)
                 .contentShape(Rectangle())
                 .gesture(SpatialTapGesture().onEnded { tap in
                     model.stop()
                     model.activate(target)
                     model.go(to: Int(tap.location.x / cell))
                 })
+                .modifier(HoldToMove(model: model, cell: cell, isLocked: true, shift: $shift, isLifted: $isLifted, move: { _ in }, menu: { showsMenu = !motion.isEmpty }))
             if let first = motion.keys.first?.frame, let last = motion.keys.last?.frame, last > first {
                 Theme.accent.opacity(0.5).frame(width: CGFloat(last - first) * cell, height: 2)
                     .offset(x: (CGFloat(first) + 0.5) * cell, y: height / 2 - 1)
@@ -410,6 +431,10 @@ private struct KeyRow: View {
         }
         .frame(width: width, height: height, alignment: .topLeading)
         .overlay(alignment: .bottom) { Theme.line.frame(height: 1) }
+        .alert("Delete All \(motion.keys.count) Keys?", isPresented: $showsMenu) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete All Keys", role: .destructive) { model.deleteAllKeys(of: target) }
+        }
     }
 }
 
@@ -420,9 +445,11 @@ private struct KeyMark: View {
     let cell: Double
     let height: CGFloat
     @State private var shift = 0.0
+    @State private var isLifted = false
+    @State private var showsMenu = false
 
     var body: some View {
-        let size: CGFloat = 13
+        let size: CGFloat = isLifted ? 19 : 13
         let isCurrent = key.frame == model.currentFrame
         RoundedRectangle(cornerRadius: 2).fill(isCurrent ? Color.white : Theme.accent)
             .frame(width: size, height: size)
@@ -435,15 +462,12 @@ private struct KeyMark: View {
                 model.activate(target)
                 model.go(to: key.frame)
             }
-            .highPriorityGesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
-                .onChanged { shift = $0.translation.width }
-                .onEnded { _ in
-                    let to = max(0, key.frame + Int((shift / cell).rounded()))
-                    shift = 0
-                    if to != key.frame { model.editMotion("Move Key", of: target) { $0.move(key.id, to: to) } }
-                })
-            .contextMenu {
-                Button("Delete Key", systemImage: "trash", role: .destructive) { model.editMotion("Delete Key", of: target) { $0.remove(key.id) } }
+            .modifier(HoldToMove(model: model, cell: cell, shift: $shift, isLifted: $isLifted, move: { by in
+                model.editMotion("Move Key", of: target) { $0.move(key.id, to: max(0, key.frame + by)) }
+            }, menu: { showsMenu = true }))
+            .confirmationDialog("Key at Frame \(key.frame + 1)", isPresented: $showsMenu, titleVisibility: .visible) {
+                Button("Delete Key", role: .destructive) { model.editMotion("Delete Key", of: target) { $0.remove(key.id) } }
+                Button("Delete All Keys", role: .destructive) { model.deleteAllKeys(of: target) }
             }
             .accessibilityElement()
             .accessibilityLabel("Key at frame \(key.frame + 1), \(key.ease.name)")
@@ -460,6 +484,7 @@ private struct ExposureBlock: View {
     @State private var stretch = 0.0
     @State private var shift = 0.0
     @State private var isLifted = false
+    @State private var showsMenu = false
 
     var body: some View {
         let isActive = layer.id == model.activeLayerID && exposure.contains(model.currentFrame)
@@ -499,19 +524,18 @@ private struct ExposureBlock: View {
                 model.activate(MotionTarget.layer(layer.id))
                 model.go(to: exposure.start + min(exposure.length - 1, max(0, Int(tap.location.x / cell))))
             })
-            .gesture(LongPressGesture(minimumDuration: 0.25).sequenced(before: DragGesture(coordinateSpace: .global))
-                .onChanged { value in
-                    guard !layer.isLocked, case .second(true, let drag) = value else { return }
-                    isLifted = true
-                    shift = drag.map { Double($0.translation.width) } ?? 0
+            .modifier(HoldToMove(model: model, cell: cell, isLocked: layer.isLocked, shift: $shift, isLifted: $isLifted, move: { by in
+                model.moveExposure(exposure.id, in: layer.id, toFrame: by > 0 ? exposure.end - 1 + by : exposure.start + by)
+            }, menu: { showsMenu = true }))
+            .confirmationDialog("Drawing at Frame \(exposure.start + 1)", isPresented: $showsMenu, titleVisibility: .visible) {
+                Button("Duplicate") {
+                    model.activate(MotionTarget.layer(layer.id))
+                    model.go(to: exposure.start)
+                    model.duplicateDrawing()
                 }
-                .onEnded { _ in
-                    let frames = Int((shift / cell).rounded())
-                    let target = frames > 0 ? exposure.end - 1 + frames : exposure.start + frames
-                    isLifted = false
-                    shift = 0
-                    if frames != 0 { model.moveExposure(exposure.id, in: layer.id, toFrame: target) }
-                })
+                Button("Delete", role: .destructive) { model.deleteExposure(exposure.id, in: layer.id) }
+                Button("Delete and Leave Gap", role: .destructive) { model.deleteExposure(exposure.id, in: layer.id, leavingGap: true) }
+            }
             .accessibilityElement()
             .accessibilityLabel((layer.mouth(of: exposure).map { "\($0.title) mouth" } ?? "Drawing") + " at frame \(exposure.start + 1), held for \(exposure.length)")
             .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
@@ -522,8 +546,9 @@ private struct ExposureBlock: View {
             .frame(width: min(28, max(12, cell * 0.8)), height: TimelineTracks.row - 8, alignment: .trailing)
             .contentShape(Rectangle())
             .highPriorityGesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                .onChanged { stretch = $0.translation.width }
+                .onChanged { model.isTimelineBusy = true; stretch = $0.translation.width }
                 .onEnded { _ in
+                    model.isTimelineBusy = false
                     let length = max(1, exposure.length + Int((stretch / cell).rounded()))
                     stretch = 0
                     if length != exposure.length { model.resizeExposure(exposure.id, in: layer.id, to: length) }

@@ -1,0 +1,138 @@
+import SwiftUI
+import UIKit
+
+/// Hold to pick something up on the timeline. Drag to move it, or let go without moving for its menu.
+struct HoldToMove: ViewModifier {
+    let model: StudioModel
+    let cell: Double
+    var isLocked = false
+    /// Distance dragged so far, in points.
+    @Binding var shift: Double
+    @Binding var isLifted: Bool
+    /// Called with whole frames moved.
+    let move: (Int) -> Void
+    let menu: () -> Void
+    @GestureState private var isHeld = false
+
+    func body(content: Content) -> some View {
+        content
+            .gesture(LongPressGesture(minimumDuration: 0.3).sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
+                .updating($isHeld) { value, held, _ in if case .second(true, _) = value { held = true } }
+                .onChanged { value in
+                    guard case .second(true, let drag) = value, !isLocked else { return }
+                    shift = drag.map { Double($0.translation.width) } ?? 0
+                })
+            // Watching the hold itself also catches a finger lifted without moving.
+            .onChange(of: isHeld) { _, held in
+                if held {
+                    model.stop()
+                    model.isTimelineBusy = true
+                    isLifted = true
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                } else {
+                    let frames = Int((shift / cell).rounded()), didDrag = abs(shift) > 8
+                    model.isTimelineBusy = false
+                    isLifted = false
+                    shift = 0
+                    if frames != 0 { move(frames) } else if !didDrag { menu() }
+                }
+            }
+    }
+}
+
+/// Lets one finger scrub by swiping sideways anywhere on the tracks. Two fingers scroll
+/// the timeline, and one finger still scrolls up and down.
+struct TimelineScrubber: UIViewRepresentable {
+    let model: StudioModel
+    let cell: Double
+
+    func makeUIView(context: Context) -> ScrubView { ScrubView(model: model) }
+    func updateUIView(_ view: ScrubView, context: Context) { view.cell = cell }
+    static func dismantleUIView(_ view: ScrubView, coordinator: ()) { view.detach() }
+
+    final class ScrubView: UIView, UIGestureRecognizerDelegate {
+        private let model: StudioModel
+        var cell = 22.0
+        private let pan = UIPanGestureRecognizer()
+        private weak var scroll: UIScrollView?
+        private var link: CADisplayLink?
+
+        init(model: StudioModel) {
+            self.model = model
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            pan.maximumNumberOfTouches = 1
+            pan.delegate = self
+            pan.addTarget(self, action: #selector(panned))
+        }
+        @available(*, unavailable) required init?(coder: NSCoder) { fatalError("Created in code only") }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil, scroll == nil else { return }
+            var v = superview
+            while let u = v, !(u is UIScrollView) { v = u.superview }
+            guard let s = v as? UIScrollView else { return }
+            scroll = s
+            s.addGestureRecognizer(pan)
+            s.panGestureRecognizer.require(toFail: pan)
+        }
+
+        func detach() {
+            link?.invalidate()
+            link = nil
+            pan.view?.removeGestureRecognizer(pan)
+        }
+
+        override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+            guard g === pan, let scroll, !model.isTimelineBusy else { return false }
+            let p = pan.location(in: scroll), v = pan.velocity(in: scroll)
+            guard p.x - scroll.contentOffset.x > TimelineTracks.names else { return false }
+            // The ruler is only for scrubbing, so any direction will do there.
+            return p.y - scroll.contentOffset.y < TimelineTracks.ruler || abs(v.x) > abs(v.y)
+        }
+
+        @objc private func panned() {
+            switch pan.state {
+            case .began:
+                model.stop()
+                model.isScrubbing = true
+                let l = CADisplayLink(target: LinkTarget(self), selector: #selector(LinkTarget.tick))
+                l.add(to: .main, forMode: .common)
+                link = l
+                follow()
+            case .changed: follow()
+            default:
+                model.isScrubbing = false
+                link?.invalidate()
+                link = nil
+            }
+        }
+
+        private func follow() {
+            guard let scroll else { return }
+            model.scrub(to: max(0, Int((Double(pan.location(in: scroll).x - TimelineTracks.names) / cell).rounded(.down))))
+        }
+
+        /// Holding near either end keeps the film moving past.
+        fileprivate func pullAtEdges() {
+            guard let scroll, model.isScrubbing else { return }
+            let x = pan.location(in: scroll).x - scroll.contentOffset.x
+            let left = TimelineTracks.names + 36, right = scroll.bounds.width - 44
+            let push = x > right ? (x - right) / 44 : (x < left ? (x - left) / 36 : 0)
+            guard push != 0 else { return }
+            let most = max(0, scroll.contentSize.width - scroll.bounds.width)
+            let to = min(max(scroll.contentOffset.x + max(-1, min(1, push)) * 9, 0), most)
+            guard to != scroll.contentOffset.x else { return }
+            scroll.contentOffset.x = to
+            follow()
+        }
+
+        /// A display link keeps its target alive, so it gets this stand-in.
+        private final class LinkTarget: NSObject {
+            weak var owner: ScrubView?
+            init(_ owner: ScrubView) { self.owner = owner }
+            @MainActor @objc func tick() { owner?.pullAtEdges() }
+        }
+    }
+}

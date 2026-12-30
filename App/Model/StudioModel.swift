@@ -175,6 +175,11 @@ final class StudioModel {
         }
     }
 
+    /// Set while something on the timeline is held, so a swipe doesn't also scrub.
+    @ObservationIgnored var isTimelineBusy = false
+    /// Set while a finger is scrubbing, so the timeline doesn't also scroll itself.
+    @ObservationIgnored var isScrubbing = false
+
     // MARK: Rig state
 
     var selectedBone: UUID? { didSet { viewDirty = true } }
@@ -642,6 +647,20 @@ final class StudioModel {
     func resizeExposure(_ id: UUID, in layer: UUID, to length: Int) {
         guard let i = document.index(of: layer), !document.layers[i].isLocked else { return }
         edit("Change Hold") { $0.layers[i].setLength(of: id, to: length) }
+    }
+
+    func deleteExposure(_ id: UUID, in layer: UUID, leavingGap: Bool = false) {
+        guard let i = document.index(of: layer) else { return }
+        if document.layers[i].isLocked { show("“\(document.layers[i].name)” is locked."); return }
+        stop()
+        edit("Delete Drawing") { $0.layers[i].removeExposure(id, closingGap: !leavingGap) }
+        if currentFrame >= document.frameCount { go(to: document.frameCount - 1) }
+    }
+
+    /// Clears every movement key from a layer, the camera or a rig.
+    func deleteAllKeys(of target: MotionTarget) {
+        editMotion("Delete All Keys", of: target) { $0.keys = [] }
+        if currentFrame >= document.frameCount { go(to: document.frameCount - 1) }
     }
 
     func moveExposure(_ id: UUID, in layer: UUID, toFrame frame: Int) {

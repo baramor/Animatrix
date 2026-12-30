@@ -185,6 +185,7 @@ private struct SoundClipView: View {
     let visible: ClosedRange<Int>
     @State private var shift = 0.0
     @State private var isLifted = false
+    @State private var showsMenu = false
     /// The clip as it will be once an end stops being dragged.
     @State private var trimmed: AudioClip?
 
@@ -229,19 +230,17 @@ private struct SoundClipView: View {
         .padding(.vertical, 4)
         .offset(x: Double(c.start) * cell + (shift / cell).rounded() * cell)
         .onTapGesture { model.selectedClipID = clip.id }
-        .gesture(LongPressGesture(minimumDuration: 0.2).sequenced(before: DragGesture(coordinateSpace: .global))
-            .onChanged { value in
-                guard case .second(true, let drag) = value else { return }
-                isLifted = true
-                model.selectedClipID = clip.id
-                shift = drag.map { Double($0.translation.width) } ?? 0
-            }
-            .onEnded { _ in
-                let frames = Int((shift / cell).rounded())
-                shift = 0
-                isLifted = false
-                if frames != 0 { model.editClip(clip.id, "Move Sound") { $0.start = max(0, $0.start + frames) } }
-            })
+        .modifier(HoldToMove(model: model, cell: cell, shift: $shift, isLifted: $isLifted, move: { by in
+            model.selectedClipID = clip.id
+            model.editClip(clip.id, "Move Sound") { $0.start = max(0, $0.start + by) }
+        }, menu: {
+            model.selectedClipID = clip.id
+            showsMenu = true
+        }))
+        .confirmationDialog(clip.name, isPresented: $showsMenu, titleVisibility: .visible) {
+            Button("Split at Playhead") { model.splitClip() }
+            Button("Delete Sound", role: .destructive) { model.deleteClip(clip.id) }
+        }
         .accessibilityElement()
         .accessibilityLabel("Sound \(clip.name), starts at frame \(clip.start + 1)")
         .accessibilityAddTraits(isPicked ? [.isButton, .isSelected] : .isButton)
@@ -254,12 +253,14 @@ private struct SoundClipView: View {
             .contentShape(Rectangle())
             .highPriorityGesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged {
+                    model.isTimelineBusy = true
                     let by = Int((Double($0.translation.width) / cell).rounded())
                     var c = clip
                     if start { c.trimStart(to: clip.start + by, fps: fps) } else { c.trimEnd(to: clip.end(fps) + by, fps: fps) }
                     trimmed = c
                 }
                 .onEnded { _ in
+                    model.isTimelineBusy = false
                     if let t = trimmed, t != clip { model.editClip(clip.id, "Trim Sound") { $0 = t } }
                     trimmed = nil
                 })
