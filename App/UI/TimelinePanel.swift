@@ -154,8 +154,9 @@ struct TimelineTracks: View {
                             if let camera = model.document.camera {
                                 KeyRow(model: model, target: .camera, motion: camera.motion, cell: cell, width: width - Self.names, height: Self.row)
                             }
-                            ForEach(layers) { TrackRow(model: model, layer: $0, cell: cell, visible: visible, width: width - Self.names) }
+                            // Sound sits on top, next to the mouth layer that follows it.
                             ForEach(model.document.audioTracks) { SoundRow(model: model, track: $0, cell: cell, visible: visible, width: width - Self.names) }
+                            ForEach(layers) { TrackRow(model: model, layer: $0, cell: cell, visible: visible, width: width - Self.names) }
                         }
                         .padding(.leading, Self.names).padding(.top, Self.ruler)
                         Playhead(model: model, cell: cell, height: height - Self.ruler)
@@ -164,8 +165,8 @@ struct TimelineTracks: View {
                             .offset(x: Self.names, y: offset.y)
                         VStack(spacing: 0) {
                             if model.document.camera != nil { cameraName }
-                            ForEach(layers) { name($0) }
                             ForEach(model.document.audioTracks) { soundName($0) }
+                            ForEach(layers) { name($0) }
                         }
                             .frame(width: Self.names)
                             .background(Theme.bar)

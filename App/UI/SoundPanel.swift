@@ -8,6 +8,7 @@ struct SoundPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            palette
             HStack(spacing: 8) {
                 big("Import", "square.and.arrow.down", isOn: false) { isImporting = true }
                     .disabled(model.isLoadingSound || model.isRecording)
@@ -65,21 +66,7 @@ struct SoundPanel: View {
                       onEnd: { model.endLiveEdit(title) })
     }
 
-    @ViewBuilder private var lipSync: some View {
-        Text("Lip-Sync").fontWeight(.semibold)
-        if let clip = model.selectedClip {
-            TextField("What is said (optional)", text: $words, axis: .vertical)
-                .lineLimit(1...4)
-                .padding(10).background(Theme.raised, in: RoundedRectangle(cornerRadius: 8))
-            Button { Task { await model.suggestMouths(for: clip, words: words) } } label: {
-                Text(model.isListening ? "Listening…" : "Suggest Mouth Shapes").fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 40)
-                    .foregroundStyle(Theme.onAccent).background(Theme.accent, in: RoundedRectangle(cornerRadius: 9))
-            }
-            .buttonStyle(PressStyle())
-            .disabled(model.isListening)
-            Text("Typing the words gives better shapes. Without them, shapes are guessed from the sound.")
-                .font(.caption).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
-        }
+    @ViewBuilder private var palette: some View {
         if let layer = model.activeLayer, layer.mouths != nil {
             let now = model.activeExposure.flatMap { layer.mouth(of: $0) }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
@@ -103,7 +90,26 @@ struct SoundPanel: View {
             }
             Text("Tap to change the mouth at the playhead. Redraw a shape once and it changes everywhere. Touch and hold to use your own drawing for a shape.")
                 .font(.caption).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
-        } else {
+            Theme.line.frame(height: 1)
+        }
+    }
+
+    @ViewBuilder private var lipSync: some View {
+        Text("Lip-Sync").fontWeight(.semibold)
+        if let clip = model.selectedClip {
+            TextField("What is said (optional)", text: $words, axis: .vertical)
+                .lineLimit(1...4)
+                .padding(10).background(Theme.raised, in: RoundedRectangle(cornerRadius: 8))
+            Button { Task { await model.suggestMouths(for: clip, words: words) } } label: {
+                Text(model.isListening ? "Listening…" : "Suggest Mouth Shapes").fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 40)
+                    .foregroundStyle(Theme.onAccent).background(Theme.accent, in: RoundedRectangle(cornerRadius: 9))
+            }
+            .buttonStyle(PressStyle())
+            .disabled(model.isListening)
+            Text("Typing the words gives better shapes. Without them, shapes are guessed from the sound.")
+                .font(.caption).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
+        }
+        if model.activeLayer?.mouths == nil {
             Button("Add Mouth Layer") { model.addMouthLayer() }
             if model.activeExposure != nil {
                 Menu("Use This Layer's Drawings as Mouths") {
