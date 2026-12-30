@@ -299,9 +299,11 @@ private struct RulerKnob: View {
     let model: StudioModel
     let cell: Double
     var body: some View {
-        RoundedRectangle(cornerRadius: 4).fill(Theme.playhead).frame(width: max(10, cell), height: 16)
-            .offset(x: CGFloat(model.currentFrame) * cell + (cell - max(10, cell)) / 2, y: 5)
-            .opacity(0.85)
+        Text(verbatim: "\(model.currentFrame + 1)").font(.system(size: 10, weight: .bold)).monospacedDigit().foregroundStyle(.white)
+            .fixedSize()
+            .frame(width: max(24, cell), height: 16)
+            .background(Theme.playhead, in: RoundedRectangle(cornerRadius: 4))
+            .offset(x: CGFloat(model.currentFrame) * cell + (cell - max(24, cell)) / 2, y: 4)
             .allowsHitTesting(false)
     }
 }

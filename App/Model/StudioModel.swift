@@ -121,6 +121,7 @@ final class StudioModel {
     @ObservationIgnored var viewDirty = true
     @ObservationIgnored var fitCanvas: (() -> Void)?
     @ObservationIgnored private var history = History()
+    @ObservationIgnored private var centerCache: (drawing: UUID, revision: Int, center: CGPoint?)?
     @ObservationIgnored private var editStart: AnimDocument?
     @ObservationIgnored private var copied: TileMap?
     @ObservationIgnored private var clock: PlaybackClock?
@@ -582,6 +583,25 @@ final class StudioModel {
         if live { editLive(apply) } else { edit(name, apply) }
     }
 
+    /// Middle of the active drawing, where a move naturally turns and scales.
+    func drawingCenter() -> CGPoint? {
+        guard let drawing = activeExposure?.drawing ?? activeLayer?.exposures.last?.drawing else { return nil }
+        if centerCache?.drawing != drawing || centerCache?.revision != renderer.revision {
+            centerCache = (drawing, renderer.revision, renderer.bounds(of: drawing).map { CGPoint(x: $0.midX, y: $0.midY) })
+        }
+        return centerCache?.center
+    }
+
+    /// Where the current target turns and scales, before its movement is added.
+    var restingPivot: CGPoint {
+        let w = Double(document.width), h = Double(document.height)
+        if case .camera = motionTarget { return CGPoint(x: w / 2, y: h / 2) }
+        let m = motion(of: motionTarget)
+        if m.isEmpty && m.pivotX == nil, let c = drawingCenter() { return c }
+        let p = m.pivot(width: w, height: h)
+        return CGPoint(x: p.x, y: p.y)
+    }
+
     /// Changes the pose at the playhead, adding a key there if there isn't one.
     /// If the layer's last drawing ends before the playhead, it is held long enough to be seen.
     func setPose(live: Bool = true, _ change: (inout Pose) -> Void) {
@@ -592,7 +612,12 @@ final class StudioModel {
         if case .layer(let id) = target, let i = document.index(of: id), (document.layers[i].exposures.last?.end ?? 0) <= frame {
             editLive { $0.layers[i].holdLast(through: frame) }
         }
+        let pivot = restingPivot
         editMotion("Move", of: target, live: live) {
+            if $0.isEmpty, target != .camera {
+                $0.pivotX = pivot.x
+                $0.pivotY = pivot.y
+            }
             var pose = $0.pose(at: Double(frame))
             change(&pose)
             $0.set(pose, at: frame)

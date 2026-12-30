@@ -39,7 +39,7 @@ struct MotionPanel: View {
                           : "Pick the Move tool and drag the drawing, or change a value below. Then go to another frame and move it again.")
                 .font(.caption).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
         }
-        values
+        VStack(spacing: 6) { values }
         if motion.keys.count > 1 {
             timing(motion)
             Theme.line.frame(height: 1)
@@ -51,12 +51,10 @@ struct MotionPanel: View {
         }
         Toggle("Show path on canvas", isOn: $model.showsTrail)
         if isCamera { cameraOptions } else if motion.pivotX != nil {
-            Button("Center the pivot") {
+            Button("Center pivot on drawing") {
+                guard let c = model.drawingCenter() else { return }
                 model.editMotion("Center Pivot", of: model.motionTarget) {
-                    let w = Double(model.document.width), h = Double(model.document.height)
-                    $0.setPivot(x: w / 2, y: h / 2, width: w, height: h)
-                    $0.pivotX = nil
-                    $0.pivotY = nil
+                    $0.setPivot(x: c.x, y: c.y, width: Double(model.document.width), height: Double(model.document.height))
                 }
             }
         }
@@ -94,7 +92,19 @@ struct MotionPanel: View {
     }
 
     private func row(_ c: Channel, _ range: ClosedRange<Double>, _ format: @escaping (Double) -> String) -> some View {
-        LabeledSlider(title: title(c), value: value(c), range: range, format: format, onEnd: { model.endLiveEdit("Change \(title(c))") })
+        // One line each, so timing and the graph stay within reach in landscape.
+        let v = value(c)
+        return HStack(spacing: 8) {
+            Text(title(c)).foregroundStyle(Theme.dim).frame(width: 58, alignment: .leading)
+            Slider(value: Binding { min(max(v.wrappedValue, range.lowerBound), range.upperBound) } set: { v.wrappedValue = $0 }, in: range) { editing in
+                if !editing { model.endLiveEdit("Change \(title(c))") }
+            }
+            .controlSize(.mini)
+            .accessibilityLabel(title(c))
+            Text(format(v.wrappedValue)).monospacedDigit().frame(width: 60, alignment: .trailing)
+        }
+        .font(.footnote)
+        .frame(height: 24)
     }
 
     @ViewBuilder private func timing(_ motion: Motion) -> some View {

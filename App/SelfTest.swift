@@ -129,10 +129,10 @@ enum SelfTest {
             m.undo()
             m.setPose { $0.rotation = 90; $0.opacity = 0.5 }
             m.endLiveEdit("Turn")
-            // Turning 90 degrees about the middle (300, 200), then moving 200 right, puts (60, 360) at (340, -40).
-            m.setPose { $0.y = 200 }
+            // It turns about its own middle (60, 360), then moves 200 right and 200 up.
+            m.setPose { $0.y = -200 }
             m.endLiveEdit("Move")
-            check("rotation and fade", near(px(340, 160), [128, 191, 128, 255], 5), "\(px(340, 160))")
+            check("rotation and fade", near(px(260, 160), [128, 191, 128, 255], 5), "\(px(260, 160))")
             m.undo(); m.undo()
 
             // Camera: a 300 x 200 picture centred on the moving square at 2x.

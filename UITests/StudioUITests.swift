@@ -34,12 +34,19 @@ final class StudioUITests: XCTestCase {
         for _ in 0..<3 { app.buttons["Back one frame"].tap() }
         XCTAssertTrue(app.buttons["Add Key"].waitForExistence(timeout: 5), "in between there is no key")
         shot("motion")
+        at(0.9, 0.6).press(forDuration: 0.05, thenDragTo: at(0.9, 0.2))
+        shot("graph")
         app.buttons["Undo"].tap()
         app.buttons["Redo"].tap()
         app.buttons["Camera"].firstMatch.tap()
         app.buttons["Add Camera"].tap()
         XCTAssertTrue(app.buttons["Look through camera"].waitForExistence(timeout: 5), "the camera has its own track")
+        app.sliders["Zoom"].firstMatch.adjust(toNormalizedSliderPosition: 0.5)
         shot("camera")
+        app.buttons["Look through camera"].firstMatch.tap()
+        app.buttons["Motion"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Leave camera view"].firstMatch.waitForExistence(timeout: 5))
+        shot("through_camera")
     }
 
     func testDrawWithTouches() {

@@ -245,11 +245,8 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
 
     /// Where the target turns and scales, on the page.
     private func pivotPoint(at frame: Double? = nil) -> CGPoint {
-        let w = Double(model.document.width), h = Double(model.document.height)
-        let m = model.motion(of: model.motionTarget)
-        let pose = m.pose(at: frame ?? Double(model.currentFrame))
-        let p: (x: Double, y: Double)
-        if case .camera = model.motionTarget { p = (w / 2, h / 2) } else { p = m.pivot(width: w, height: h) }
+        let pose = model.motion(of: model.motionTarget).pose(at: frame ?? Double(model.currentFrame))
+        let p = model.restingPivot
         return CGPoint(x: p.x + pose.x, y: p.y + pose.y)
     }
 
@@ -306,7 +303,9 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     private func turnKnob(_ c: [CGPoint]) -> CGPoint {
         let top = midpoint(c[0], c[1]), bottom = midpoint(c[2], c[3])
         let d = max(1, hypot(top.x - bottom.x, top.y - bottom.y))
-        return CGPoint(x: top.x + (top.x - bottom.x) / d * 34, y: top.y + (top.y - bottom.y) / d * 34)
+        // The camera often fills the screen, so its handle hangs inside the frame.
+        let reach: CGFloat = isMoving && model.motionTarget == .camera ? -34 : 34
+        return CGPoint(x: top.x + (top.x - bottom.x) / d * reach, y: top.y + (top.y - bottom.y) / d * reach)
     }
 
     // MARK: Zoom and pan
