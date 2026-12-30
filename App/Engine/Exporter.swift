@@ -44,7 +44,7 @@ struct Exporter {
 
     /// Video encoders need even dimensions.
     var outputSize: (w: Int, h: Int) {
-        var w = max(2, Int((Double(document.width) * options.scale).rounded())), h = max(2, Int((Double(document.height) * options.scale).rounded()))
+        var w = max(2, Int((Double(document.outputWidth) * options.scale).rounded())), h = max(2, Int((Double(document.outputHeight) * options.scale).rounded()))
         if options.format == .mp4 || options.format == .mov { w -= w % 2; h -= h % 2 }
         return (w, h)
     }

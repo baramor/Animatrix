@@ -28,13 +28,13 @@ struct RootView: View {
         .task {
             let flags = ProcessInfo.processInfo.arguments
             if flags.contains("-selftest") { await SelfTest.run(); exit(0) }
-            if flags.contains("-landscape") {
-                let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene
-                try? await Task.sleep(for: .seconds(2))
-                scene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { print("ROTATE \($0)") }
+            if flags.contains("-panels") {
                 var w = Workspace.Saved()
                 w.open = [.layers, .brush]
                 Settings.save(w, "workspace")
+            }
+            if flags.contains("-fresh") {
+                UserDefaults.standard.removePersistentDomain(forName: Bundle.main.bundleIdentifier ?? "")
             }
             if studio == nil, flags.contains("-demo") { openDemo() }
         }

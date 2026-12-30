@@ -7,3 +7,5 @@ Payload/
 *.xcodeproj
 App/Info.plist
 .DS_Store
+selftest.txt
+uitest.txt

@@ -47,7 +47,7 @@ struct ExportView: View {
 
     /// Keeps the long side within 4K.
     private var scales: [Double] {
-        [0.25, 0.5, 1, 2].filter { Double(max(model.document.width, model.document.height)) * $0 <= 4096 }
+        [0.25, 0.5, 1, 2].filter { Double(max(model.document.outputWidth, model.document.outputHeight)) * $0 <= 4096 }
     }
 
     var body: some View {
@@ -57,7 +57,7 @@ struct ExportView: View {
                     Picker("Format", selection: $options.format) { ForEach(ExportOptions.Format.allCases) { Text($0.title).tag($0) } }
                     Picker("Size", selection: $options.scale) {
                         ForEach(scales, id: \.self) { s in
-                            Text(verbatim: "\(Int(Double(model.document.width) * s)) × \(Int(Double(model.document.height) * s))").tag(s)
+                            Text(verbatim: "\(Int(Double(model.document.outputWidth) * s)) × \(Int(Double(model.document.outputHeight) * s))").tag(s)
                         }
                     }
                     if options.format.allowsTransparency { Toggle("Transparent background", isOn: $options.transparent) }

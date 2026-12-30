@@ -105,6 +105,48 @@ enum SelfTest {
             m.duplicateDrawing()
             check("duplicate copies the drawing", m.document.frameCount == 6 && near(px(400, 200), [128, 0, 128, 255], 4), "\(px(400, 200))")
 
+            // Movement: a square slides 200 px over 4 frames, on its own layer.
+            m.addLayer()
+            m.go(to: 0)
+            m.color = RGBA(r: 0, g: 0.5, b: 0)
+            shape(.rectangle, CGPoint(x: 40, y: 340), CGPoint(x: 80, y: 380))
+            m.fill(at: CGPoint(x: 60, y: 360))
+            let green = [0, 128, 0, 255], white = [255, 255, 255, 255]
+            m.toggleKey()
+            m.go(to: 4)
+            m.setPose { $0.x += 200 }
+            m.endLiveEdit("Move")
+            let mover = m.activeLayer!
+            check("second key holds the drawing", mover.motion?.keys.count == 2 && mover.exposure(at: 4) != nil)
+            m.editMotion("Timing", of: m.motionTarget) { $0.keys[0].ease = .linear }
+            m.go(to: 2)
+            check("in-between frame is halfway", near(px(160, 360), green, 4) && near(px(60, 360), white), "\(px(160, 360))")
+            m.go(to: 4)
+            check("last key arrives", near(px(260, 360), green, 4))
+            m.color = RGBA(r: 0, g: 0, b: 1)
+            m.fill(at: CGPoint(x: 60, y: 360))
+            check("fill on a moved layer lands in the shape", near(px(260, 360), [0, 0, 255, 255], 4) && near(px(330, 360), white), "\(px(260, 360))")
+            m.undo()
+            m.setPose { $0.rotation = 90; $0.opacity = 0.5 }
+            m.endLiveEdit("Turn")
+            // Turning 90 degrees about the middle (300, 200), then moving 200 right, puts (60, 360) at (340, -40).
+            m.setPose { $0.y = 200 }
+            m.endLiveEdit("Move")
+            check("rotation and fade", near(px(340, 160), [128, 191, 128, 255], 5), "\(px(340, 160))")
+            m.undo(); m.undo()
+
+            // Camera: a 300 x 200 picture centred on the moving square at 2x.
+            m.addCamera(width: 300, height: 200)
+            m.setPose { $0.x = -40; $0.y = 160; $0.scaleX = 2; $0.scaleY = 2 }
+            m.endLiveEdit("Camera")
+            let shot = r.image(m.document, frame: 4)
+            var middle = [UInt8](repeating: 0, count: 4)
+            if let shot, let c = CGContext(data: &middle, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: PixelImage.space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                c.draw(shot, in: CGRect(x: -150, y: -100, width: 300, height: 200))
+            }
+            check("camera frames the subject", shot?.width == 300 && shot?.height == 200 && near(middle, green, 6), "\(middle)")
+            m.editsCamera = false
+
             // Save and reopen.
             let frames = (0..<m.document.frameCount).map { r.pixels(m.document, frame: $0) }
             m.saveNow()
@@ -123,12 +165,12 @@ enum SelfTest {
                         let asset = AVURLAsset(url: url)
                         let seconds = try await asset.load(.duration).seconds
                         let size = try await asset.loadTracks(withMediaType: .video)[0].load(.naturalSize)
-                        check("export \(format.rawValue)", abs(seconds - Double(expected) / 12) < 0.02 && size == CGSize(width: 300, height: 200), "\(seconds) s, \(size)")
+                        check("export \(format.rawValue)", abs(seconds - Double(expected) / 12) < 0.02 && size == CGSize(width: 150, height: 100), "\(seconds) s, \(size)")
                     case .gif, .apng, .still:
                         let source = CGImageSourceCreateWithURL(url as CFURL, nil)
                         let count = source.map { CGImageSourceGetCount($0) } ?? 0
                         let image = source.flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
-                        check("export \(format.rawValue)", count == (format == .still ? 1 : expected) && image?.width == 300, "\(count) frames, \(url.lastPathComponent)")
+                        check("export \(format.rawValue)", count == (format == .still ? 1 : expected) && image?.width == 150, "\(count) frames, \(url.lastPathComponent)")
                     case .sequence:
                         let count = try FileManager.default.contentsOfDirectory(atPath: url.path).count
                         check("export sequence", count == m.document.frameCount * 2, "\(count) files")

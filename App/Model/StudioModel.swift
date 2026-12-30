@@ -3,7 +3,7 @@ import QuartzCore
 import SwiftUI
 
 enum Tool: Hashable, CaseIterable {
-    case brush, eraser, fill, eyedropper, lasso, line, rectangle, ellipse
+    case brush, eraser, fill, eyedropper, lasso, move, line, rectangle, ellipse
 
     var title: String {
         switch self {
@@ -12,6 +12,7 @@ enum Tool: Hashable, CaseIterable {
         case .fill: return "Fill"
         case .eyedropper: return "Eyedropper"
         case .lasso: return "Lasso and transform"
+        case .move: return "Move and animate"
         case .line: return "Line"
         case .rectangle: return "Rectangle"
         case .ellipse: return "Ellipse"
@@ -24,6 +25,7 @@ enum Tool: Hashable, CaseIterable {
         case .fill: return "drop.fill"
         case .eyedropper: return "eyedropper"
         case .lasso: return "lasso"
+        case .move: return "arrow.up.and.down.and.arrow.left.and.right"
         case .line: return "line.diagonal"
         case .rectangle: return "rectangle"
         case .ellipse: return "circle"
@@ -36,6 +38,7 @@ enum Tool: Hashable, CaseIterable {
         case .fill: return "g"
         case .eyedropper: return "i"
         case .lasso: return "s"
+        case .move: return "v"
         case .line: return "l"
         case .rectangle: return "r"
         case .ellipse: return "o"
@@ -49,6 +52,12 @@ enum Tool: Hashable, CaseIterable {
         default: return nil
         }
     }
+}
+
+/// What the move tool and motion panel act on.
+enum MotionTarget: Hashable {
+    case layer(UUID)
+    case camera
 }
 
 struct Selection {
@@ -90,6 +99,11 @@ final class StudioModel {
     private(set) var droppedFrames = 0
 
     private(set) var selection: Selection?
+    /// The motion panel and move tool work on the camera instead of the active layer.
+    var editsCamera = false { didSet { viewDirty = true } }
+    /// Shows the finished picture instead of the whole page.
+    var looksThroughCamera = false { didSet { if looksThroughCamera != oldValue { finishSelection(); canvasChanged(); fitCanvas?() } } }
+    var showsTrail = true { didSet { viewDirty = true } }
     private(set) var canUndo = false
     private(set) var canRedo = false
     private(set) var thumbnails: [UUID: UIImage] = [:]
@@ -153,6 +167,11 @@ final class StudioModel {
 
     func canvasChanged() { compositeDirty = true }
 
+    /// From the active layer's own pixels to the page, at the current frame.
+    var activeMatrix: CGAffineTransform {
+        activeLayer.map { CGAffineTransform(document.layerMatrix($0, at: Double(currentFrame))) } ?? .identity
+    }
+
     func show(_ message: String) {
         notice = message
         noticeTask?.cancel()
@@ -187,6 +206,14 @@ final class StudioModel {
         record(name, before: before, after: document, patches: [])
     }
 
+    /// Puts things back when a drag turns out to be a gesture.
+    func cancelLiveEdit() {
+        guard let before = editStart else { return }
+        editStart = nil
+        document = before
+        canvasChanged()
+    }
+
     private func record(_ name: String, before: AnimDocument, after: AnimDocument, patches: [PixelPatch]) {
         guard before != after || !patches.isEmpty else { return }
         document = after
@@ -195,6 +222,7 @@ final class StudioModel {
     }
 
     private func changed(_ drawings: [UUID]) {
+        if document.camera == nil { editsCamera = false; looksThroughCamera = false }
         if document.index(of: activeLayerID) == nil { activeLayerID = document.layers.last?.id ?? UUID() }
         canUndo = history.canUndo
         canRedo = history.canRedo
@@ -227,6 +255,7 @@ final class StudioModel {
 
     /// Says why the active layer can't be painted on, if it can't.
     func canPaint() -> Bool {
+        if looksThroughCamera { show("Leave the camera view to draw."); return false }
         guard let layer = activeLayer else { show("Add a layer to draw on."); return false }
         if layer.isLocked { show("“\(layer.name)” is locked."); return false }
         if !layer.isVisible { show("“\(layer.name)” is hidden."); return false }
@@ -275,7 +304,10 @@ final class StudioModel {
             only.isClipped = false
             seen.layers = [only]
         }
-        let px = renderer.pixels(seen, frame: currentFrame, background: fillUsesAllLayers)
+        // Look at the page from inside the layer, so the fill lands where the lines appear.
+        if !fillUsesAllLayers { seen.layers[0].motion = nil }
+        let space = fillUsesAllLayers ? activeMatrix.inverted() : .identity
+        let px = renderer.pixels(seen, frame: currentFrame, background: fillUsesAllLayers, space: space)
         guard let area = FloodFill.mask(pixels: px, width: document.width, height: document.height, x: x, y: y, tolerance: fillTolerance, grow: 1) else { return }
         let mode: Paint.Mode = layer.alphaLock ? .paintInsideAlpha : .paint
         paint("Fill") { renderer.fill(mask: area.mask, bounds: area.bounds, drawing: $0, paint: Paint(color: color, opacity: 1, mode: mode)) }
@@ -348,6 +380,7 @@ final class StudioModel {
 
     private func toolChanged(from old: Tool) {
         if old == .lasso { finishSelection() }
+        viewDirty = true
     }
 
     // MARK: Moving through time
@@ -508,6 +541,100 @@ final class StudioModel {
         edit("Set Playback Range") { $0.playbackRange = FrameRange(first: first, last: currentFrame) }
     }
     func clearRange() { edit("Clear Playback Range") { $0.playbackRange = nil } }
+
+    // MARK: Motion
+
+    var motionTarget: MotionTarget { editsCamera && document.camera != nil ? .camera : .layer(activeLayerID) }
+
+    func motion(of target: MotionTarget) -> Motion {
+        switch target {
+        case .camera: return document.camera?.motion ?? Motion()
+        case .layer(let id): return document.index(of: id).flatMap { document.layers[$0].motion } ?? Motion()
+        }
+    }
+
+    /// Pose at the playhead, without camera shake.
+    var currentPose: Pose { motion(of: motionTarget).pose(at: Double(currentFrame)) }
+
+    private func canMove(_ target: MotionTarget) -> Bool {
+        if case .layer(let id) = target, let i = document.index(of: id), document.layers[i].isLocked {
+            show("“\(document.layers[i].name)” is locked.")
+            return false
+        }
+        return true
+    }
+
+    /// `live` changes show at once and wait for `endLiveEdit` to become an undo step.
+    func editMotion(_ name: String, of target: MotionTarget, live: Bool = false, _ change: (inout Motion) -> Void) {
+        guard canMove(target) else { return }
+        func apply(_ doc: inout AnimDocument) {
+            switch target {
+            case .camera:
+                guard doc.camera != nil else { return }
+                change(&doc.camera!.motion)
+            case .layer(let id):
+                guard let i = doc.index(of: id) else { return }
+                var m = doc.layers[i].motion ?? Motion()
+                change(&m)
+                doc.layers[i].motion = m == Motion() ? nil : m
+            }
+        }
+        if live { editLive(apply) } else { edit(name, apply) }
+    }
+
+    /// Changes the pose at the playhead, adding a key there if there isn't one.
+    /// If the layer's last drawing ends before the playhead, it is held long enough to be seen.
+    func setPose(live: Bool = true, _ change: (inout Pose) -> Void) {
+        let target = motionTarget
+        let frame = currentFrame
+        guard canMove(target) else { return }
+        if case .layer = target, activeLayer?.exposures.isEmpty ?? true { show("Draw something on this layer first."); return }
+        if case .layer(let id) = target, let i = document.index(of: id), (document.layers[i].exposures.last?.end ?? 0) <= frame {
+            editLive { $0.layers[i].holdLast(through: frame) }
+        }
+        editMotion("Move", of: target, live: live) {
+            var pose = $0.pose(at: Double(frame))
+            change(&pose)
+            $0.set(pose, at: frame)
+        }
+    }
+
+    func toggleKey() {
+        let target = motionTarget
+        if let key = motion(of: target).key(at: currentFrame) {
+            editMotion("Delete Key", of: target) { $0.remove(key.id) }
+        } else {
+            setPose { _ in }
+            endLiveEdit("Add Key")
+        }
+    }
+
+    func jumpToKey(_ direction: Int) {
+        stop()
+        let frames = motion(of: motionTarget).keys.map(\.frame)
+        if let f = direction > 0 ? frames.first(where: { $0 > currentFrame }) : frames.last(where: { $0 < currentFrame }) { go(to: f) }
+    }
+
+    /// Picks the row being animated, from a tap on its keys.
+    func activate(_ target: MotionTarget) {
+        switch target {
+        case .camera: editsCamera = true
+        case .layer(let id):
+            editsCamera = false
+            activate(id)
+        }
+    }
+
+    func addCamera(width: Int, height: Int) {
+        edit("Add Camera") { $0.camera = Camera(width: width, height: height) }
+        editsCamera = true
+        tool = .move
+    }
+    func removeCamera() { edit("Remove Camera") { $0.camera = nil } }
+    func editCamera(_ name: String, live: Bool = false, _ change: (inout Camera) -> Void) {
+        guard document.camera != nil else { return }
+        if live { editLive { change(&$0.camera!) } } else { edit(name) { change(&$0.camera!) } }
+    }
 
     // MARK: Layers
 

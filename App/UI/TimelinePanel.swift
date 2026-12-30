@@ -131,7 +131,10 @@ struct TimelineTracks: View {
     let cell: Double
     @State private var offset = CGPoint.zero
 
-    static let names: CGFloat = 156, ruler: CGFloat = 26, row: CGFloat = 46
+    static let names: CGFloat = 156, ruler: CGFloat = 26, row: CGFloat = 46, keys: CGFloat = 26
+
+    /// Layers with movement get a second strip for their keys.
+    static func height(_ layer: AnimLayer) -> CGFloat { row + (layer.motion?.isEmpty ?? true ? 0 : keys) }
 
     var body: some View {
         GeometryReader { space in
@@ -139,7 +142,7 @@ struct TimelineTracks: View {
             // Room past the end to drop drawings and scrub.
             let frames = model.document.frameCount + 48
             let width = max(space.size.width, Self.names + CGFloat(frames) * cell)
-            let height = max(space.size.height, Self.ruler + CGFloat(layers.count) * Self.row)
+            let height = max(space.size.height, Self.ruler + layers.reduce(0) { $0 + Self.height($1) } + (model.document.camera == nil ? 0 : Self.row))
             let first = max(0, Int(offset.x / cell) - 2)
             let visible = first...(first + Int(space.size.width / cell) + 4)
 
@@ -148,6 +151,9 @@ struct TimelineTracks: View {
                     ZStack(alignment: .topLeading) {
                         PlayheadAnchor(model: model, cell: cell, height: height)
                         VStack(spacing: 0) {
+                            if let camera = model.document.camera {
+                                KeyRow(model: model, target: .camera, motion: camera.motion, cell: cell, width: width - Self.names, height: Self.row)
+                            }
                             ForEach(layers) { TrackRow(model: model, layer: $0, cell: cell, visible: visible, width: width - Self.names) }
                         }
                         .padding(.leading, Self.names).padding(.top, Self.ruler)
@@ -155,7 +161,10 @@ struct TimelineTracks: View {
                             .offset(x: Self.names, y: Self.ruler)
                         Ruler(model: model, cell: cell, visible: visible, width: width - Self.names)
                             .offset(x: Self.names, y: offset.y)
-                        VStack(spacing: 0) { ForEach(layers) { name($0) } }
+                        VStack(spacing: 0) {
+                            if model.document.camera != nil { cameraName }
+                            ForEach(layers) { name($0) }
+                        }
                             .frame(width: Self.names)
                             .background(Theme.bar)
                             .overlay(alignment: .trailing) { Theme.line.frame(width: 1) }
@@ -176,8 +185,25 @@ struct TimelineTracks: View {
         .clipped()
     }
 
+    private var cameraName: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "video").font(.footnote).foregroundStyle(Theme.accent).frame(width: 18)
+            Text("Camera").font(.footnote.weight(model.editsCamera ? .semibold : .regular))
+            Spacer(minLength: 0)
+            IconButton(title: model.looksThroughCamera ? "Leave camera view" : "Look through camera", symbol: "viewfinder", isOn: model.looksThroughCamera, size: 30) {
+                model.looksThroughCamera.toggle()
+            }
+        }
+        .padding(.leading, 10).padding(.trailing, 4)
+        .frame(width: Self.names, height: Self.row)
+        .background(model.editsCamera ? Theme.accent.opacity(0.18) : .clear)
+        .overlay(alignment: .bottom) { Theme.line.frame(height: 1) }
+        .contentShape(Rectangle())
+        .onTapGesture { model.editsCamera = true }
+    }
+
     private func name(_ layer: AnimLayer) -> some View {
-        let isActive = layer.id == model.activeLayerID
+        let isActive = layer.id == model.activeLayerID && !model.editsCamera
         return HStack(spacing: 7) {
             RoundedRectangle(cornerRadius: 2).fill(Theme.labels[min(layer.label, Theme.labels.count - 1)]).frame(width: 4, height: 24)
             Text(layer.name).font(.footnote.weight(isActive ? .semibold : .regular)).lineLimit(1)
@@ -188,11 +214,11 @@ struct TimelineTracks: View {
             }
         }
         .padding(.leading, 10).padding(.trailing, 4)
-        .frame(width: Self.names, height: Self.row)
+        .frame(width: Self.names, height: Self.height(layer))
         .background(isActive ? Theme.accent.opacity(0.18) : .clear)
         .overlay(alignment: .bottom) { Theme.line.frame(height: 1) }
         .contentShape(Rectangle())
-        .onTapGesture { model.activate(layer.id) }
+        .onTapGesture { model.activate(MotionTarget.layer(layer.id)) }
     }
 }
 
@@ -293,7 +319,7 @@ private struct TrackRow: View {
                 .contentShape(Rectangle())
                 .gesture(SpatialTapGesture().onEnded { tap in
                     model.stop()
-                    model.activate(layer.id)
+                    model.activate(MotionTarget.layer(layer.id))
                     model.go(to: Int(tap.location.x / cell))
                 })
             ForEach(layer.exposures.filter { $0.end >= visible.lowerBound && $0.start <= visible.upperBound }) { e in
@@ -302,8 +328,83 @@ private struct TrackRow: View {
             }
         }
         .frame(width: width, height: TimelineTracks.row, alignment: .topLeading)
+        .overlay(alignment: .topLeading) {
+            if let motion = layer.motion, !motion.isEmpty {
+                KeyRow(model: model, target: .layer(layer.id), motion: motion, cell: cell, width: width, height: TimelineTracks.keys)
+                    .offset(y: TimelineTracks.row)
+            }
+        }
+        .frame(height: TimelineTracks.height(layer), alignment: .top)
         .overlay(alignment: .bottom) { Theme.line.frame(height: 1) }
         .opacity(layer.isVisible ? 1 : 0.4)
+    }
+}
+
+/// Diamonds for movement keys. Tap one to go to it, drag it to retime.
+private struct KeyRow: View {
+    let model: StudioModel
+    let target: MotionTarget
+    let motion: Motion
+    let cell: Double
+    let width: CGFloat
+    let height: CGFloat
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Theme.accent.opacity(0.05)
+                .contentShape(Rectangle())
+                .gesture(SpatialTapGesture().onEnded { tap in
+                    model.stop()
+                    model.activate(target)
+                    model.go(to: Int(tap.location.x / cell))
+                })
+            if let first = motion.keys.first?.frame, let last = motion.keys.last?.frame, last > first {
+                Theme.accent.opacity(0.5).frame(width: CGFloat(last - first) * cell, height: 2)
+                    .offset(x: (CGFloat(first) + 0.5) * cell, y: height / 2 - 1)
+                    .allowsHitTesting(false)
+            }
+            ForEach(motion.keys) { KeyMark(model: model, target: target, key: $0, cell: cell, height: height) }
+        }
+        .frame(width: width, height: height, alignment: .topLeading)
+        .overlay(alignment: .bottom) { Theme.line.frame(height: 1) }
+    }
+}
+
+private struct KeyMark: View {
+    let model: StudioModel
+    let target: MotionTarget
+    let key: Keyframe
+    let cell: Double
+    let height: CGFloat
+    @State private var shift = 0.0
+
+    var body: some View {
+        let size: CGFloat = 13
+        let isCurrent = key.frame == model.currentFrame
+        RoundedRectangle(cornerRadius: 2).fill(isCurrent ? Color.white : Theme.accent)
+            .frame(width: size, height: size)
+            .rotationEffect(.degrees(45))
+            .frame(width: 30, height: height)
+            .contentShape(Rectangle())
+            .offset(x: (CGFloat(key.frame) + 0.5) * cell - 15 + (shift / cell).rounded() * cell)
+            .onTapGesture {
+                model.stop()
+                model.activate(target)
+                model.go(to: key.frame)
+            }
+            .highPriorityGesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                .onChanged { shift = $0.translation.width }
+                .onEnded { _ in
+                    let to = max(0, key.frame + Int((shift / cell).rounded()))
+                    shift = 0
+                    if to != key.frame { model.editMotion("Move Key", of: target) { $0.move(key.id, to: to) } }
+                })
+            .contextMenu {
+                Button("Delete Key", systemImage: "trash", role: .destructive) { model.editMotion("Delete Key", of: target) { $0.remove(key.id) } }
+            }
+            .accessibilityElement()
+            .accessibilityLabel("Key at frame \(key.frame + 1), \(key.ease.name)")
+            .accessibilityAddTraits(.isButton)
     }
 }
 
@@ -340,7 +441,7 @@ private struct ExposureBlock: View {
             .animation(.snappy(duration: 0.15), value: isLifted)
             .gesture(SpatialTapGesture().onEnded { tap in
                 model.stop()
-                model.activate(layer.id)
+                model.activate(MotionTarget.layer(layer.id))
                 model.go(to: exposure.start + min(exposure.length - 1, max(0, Int(tap.location.x / cell))))
             })
             .gesture(LongPressGesture(minimumDuration: 0.25).sequenced(before: DragGesture(coordinateSpace: .global))

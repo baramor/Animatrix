@@ -53,31 +53,12 @@ jobs:
           curl -fsSL -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip
           unzip -q /tmp/xcodegen.zip -d /tmp
           /tmp/xcodegen/bin/xcodegen generate
-          xcodebuild build -project Animatrix.xcodeproj -scheme Animatrix -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath simbuild CODE_SIGNING_ALLOWED=NO -quiet
           id=$(xcrun simctl list devices available | grep 'iPad Pro' | head -1 | grep -oE '[0-9A-F-]{36}')
           echo "IPAD=$id" >> "$GITHUB_ENV"
+          xcodebuild build-for-testing -project Animatrix.xcodeproj -scheme Animatrix \
+            -destination "id=$id" -derivedDataPath simbuild CODE_SIGNING_ALLOWED=NO -quiet
           xcrun simctl boot "$id" && xcrun simctl bootstatus "$id"
           xcrun simctl install "$id" simbuild/Build/Products/Debug-iphonesimulator/Animatrix.app
-
-      - name: Screenshots
-        run: |
-          app=com.baramor.animatrix
-          mkdir shots
-          shot() {
-            xcrun simctl terminate "$IPAD" $app 2>/dev/null || true
-            name=$1; shift
-            xcrun simctl launch "$IPAD" $app "$@"
-            sleep 30
-            xcrun simctl io "$IPAD" screenshot "shots/$name.png"
-            # The log copy lets the result be checked without downloading it.
-            sips -Z 1300 -s format jpeg -s formatOptions 60 "shots/$name.png" --out "shots/$name.jpg" >/dev/null
-            echo "SHOT-BEGIN $name"; base64 -i "shots/$name.jpg" | fold -w 4000; echo "SHOT-END $name"
-          }
-          shot studio -demo
-          shot landscape -demo -landscape
-          shot gallery
-          shot brushes -demo -brushes -play
 
       - name: Self-test on the real renderer
         run: |
@@ -86,6 +67,22 @@ jobs:
           for i in $(seq 60); do sleep 5; grep -q 'SELFTEST done' selftest.txt && break; done
           cat selftest.txt
           grep -q 'SELFTEST done, 0 failed' selftest.txt
+
+      - name: Simulated touches, in landscape
+        if: always()
+        run: |
+          mkdir -p shots
+          xcodebuild test-without-building -project Animatrix.xcodeproj -scheme Animatrix \
+            -destination "id=$IPAD" -derivedDataPath simbuild > uitest.txt 2>&1 && ok=0 || ok=1
+          grep -E 'Test Case|error|XCTAssert|TEST ' uitest.txt || true
+          cp /tmp/animatrix-shots/*.png shots/ || true
+          # The log copy lets the result be checked without downloading it.
+          for f in shots/*.png; do
+            name=$(basename "$f" .png)
+            sips -Z 1400 -s format jpeg -s formatOptions 60 "$f" --out "shots/$name.jpg" >/dev/null
+            echo "SHOT-BEGIN $name"; base64 -i "shots/$name.jpg" | fold -w 4000; echo "SHOT-END $name"
+          done
+          exit $ok
 
       - uses: actions/upload-artifact@v4
         if: always()

@@ -14,8 +14,8 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: Animatrix
-        CFBundleShortVersionString: "0.1"
-        CFBundleVersion: "1"
+        CFBundleShortVersionString: "0.2"
+        CFBundleVersion: "2"
         UILaunchScreen: {}
         UIFileSharingEnabled: true
         UIRequiresFullScreen: false
@@ -31,8 +31,23 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "2"
+  AnimatrixUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: Animatrix
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.baramor.animatrix.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "2"
 schemes:
   Animatrix:
     build:
       targets:
         Animatrix: all
+        AnimatrixUITests: [test]
+    test:
+      targets: [AnimatrixUITests]

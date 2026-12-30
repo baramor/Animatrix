@@ -16,17 +16,26 @@ private struct PaintUniforms {
 }
 private struct LayerUniforms {
     var tint = SIMD4<Float>(repeating: 0)
+    var axes = SIMD4<Float>(1, 0, 0, 1), origin = SIMD4<Float>(0, 0, 0, 1)
+    var clipAxes = SIMD4<Float>(1, 0, 0, 1), clipOrigin = SIMD4<Float>(0, 0, 0, 1)
     var opacity: Float = 1
     var blend: Int32 = 0
     var clipped: Int32 = 0
     var pad: Int32 = 0
 }
+private struct CameraUniforms { var axes: SIMD4<Float>, origin: SIMD4<Float> }
 private struct PlaceUniforms {
     var xAxis: SIMD4<Float>, yAxis: SIMD4<Float>, origin: SIMD4<Float>, canvas: SIMD4<Float>
 }
 private struct DisplayUniforms {
     var xAxis: SIMD4<Float>, yAxis: SIMD4<Float>, origin: SIMD4<Float>
     var canvas: SIMD4<Float>, flags: SIMD4<Float>, surround: SIMD4<Float>
+}
+
+extension CGAffineTransform {
+    init(_ m: Affine) { self.init(a: m.a, b: m.b, c: m.c, d: m.d, tx: m.tx, ty: m.ty) }
+    /// Average enlargement.
+    var meanScale: CGFloat { sqrt(abs(a * d - b * c)) }
 }
 
 /// How a stroke or fill meets the drawing underneath.
@@ -60,7 +69,9 @@ final class Renderer {
     let width: Int
     let height: Int
     let codec = LZ4Codec()
-    private(set) var tiles: [UUID: TileMap]
+    private(set) var tiles: [UUID: TileMap] { didSet { revision += 1 } }
+    /// Goes up whenever any drawing changes.
+    private(set) var revision = 0
     /// Drawings changed since the last save.
     private(set) var unsaved: Set<UUID> = []
 
@@ -69,6 +80,8 @@ final class Renderer {
     private let paintPipelines: [Paint.Mode: MTLRenderPipelineState]
     private let placePipeline: MTLRenderPipelineState
     private let displayPipeline: MTLRenderPipelineState
+    private let cameraPipeline: MTLRenderPipelineState
+    private var picture: MTLTexture?
     private let compositePipeline: MTLComputePipelineState
     private let liftPipeline: MTLComputePipelineState
 
@@ -123,6 +136,7 @@ final class Renderer {
         }
         stampPipeline = try pipeline("stampVertex", "stampFragment", .r16Float, blend: over)
         placePipeline = try pipeline("placeVertex", "placeFragment", .rgba8Unorm, blend: over)
+        cameraPipeline = try pipeline("fullVertex", "cameraFragment", .rgba8Unorm)
         displayPipeline = try pipeline("fullVertex", "displayFragment", .bgra8Unorm)
         paintPipelines = [
             .paint: try pipeline("fullVertex", "paintFragment", .rgba8Unorm, blend: over),
@@ -431,9 +445,10 @@ final class Renderer {
     // MARK: Compositing
 
     /// Draws every visible layer at `frame`. Onion skins go just under the active layer.
+    /// `space` shifts the whole page, which lets the fill tool look at it from inside a moved layer.
     @discardableResult
     func composite(_ doc: AnimDocument, frame: Int, activeLayer: UUID? = nil, onion: OnionSettings? = nil,
-                   background: Bool = true, wait: Bool = false) -> MTLTexture {
+                   background: Bool = true, space: CGAffineTransform = .identity, wait: Bool = false) -> MTLTexture {
         var target = ping, spare = pong
         run(wait: wait) { commands in
             let pass = MTLRenderPassDescriptor()
@@ -455,19 +470,26 @@ final class Renderer {
             for (i, layer) in doc.layers.enumerated() {
                 if let onion, onion.isOn, layer.id == activeLayer, layer.isVisible {
                     let near = layer.neighbors(of: frame, before: onion.showPrevious ? onion.previousCount : 0, after: onion.showNext ? onion.nextCount : 0)
-                    for (ids, color) in [(near.previous, onion.previousColor), (near.next, onion.nextColor)] {
-                        for (step, id) in ids.enumerated().reversed() {
-                            guard let t = texture(for: id) else { continue }
+                    for (skins, color) in [(near.previous, onion.previousColor), (near.next, onion.nextColor)] {
+                        for (step, skin) in skins.enumerated().reversed() {
+                            guard let t = texture(for: skin.drawing),
+                                  let at = placement(CGAffineTransform(doc.layerMatrix(layer, at: Double(skin.start))).concatenating(space)) else { continue }
                             blend(t, clip: nil, LayerUniforms(tint: SIMD4(Float(color.r), Float(color.g), Float(color.b), 0.85),
-                                                              opacity: Float(onion.opacity(step: step, of: ids.count))))
+                                                              axes: at.axes, origin: at.origin,
+                                                              opacity: Float(onion.opacity(step: step, of: skins.count))))
                         }
                     }
                 }
                 guard layer.isVisible, layer.opacity > 0, let source = shownTexture(layer, frame) else { continue }
-                var u = LayerUniforms(opacity: Float(layer.opacity), blend: Int32(layer.blend.rawValue))
+                guard let at = placement(CGAffineTransform(doc.layerMatrix(layer, at: Double(frame))).concatenating(space)) else { continue }
+                let fade = layer.motion?.pose(at: Double(frame)).opacity ?? 1
+                var u = LayerUniforms(axes: at.axes, origin: at.origin, opacity: Float(layer.opacity * fade), blend: Int32(layer.blend.rawValue))
                 var clip: MTLTexture?
                 if let base = doc.clipBase(of: i) {
-                    guard doc.layers[base].isVisible, let t = shownTexture(doc.layers[base], frame) else { continue }
+                    guard doc.layers[base].isVisible, let t = shownTexture(doc.layers[base], frame),
+                          let at = placement(CGAffineTransform(doc.layerMatrix(doc.layers[base], at: Double(frame))).concatenating(space)) else { continue }
+                    u.clipAxes = at.axes
+                    u.clipOrigin = at.origin
                     clip = t
                     u.clipped = 1
                 }
@@ -477,21 +499,66 @@ final class Renderer {
         return target
     }
 
+    /// Shader values for a layer matrix, or nil if it is squashed to nothing.
+    private func placement(_ m: CGAffineTransform) -> (axes: SIMD4<Float>, origin: SIMD4<Float>)? {
+        if m.isIdentity { return (SIMD4(1, 0, 0, 1), SIMD4(0, 0, 0, 1)) }
+        guard abs(m.a * m.d - m.b * m.c) > 1e-6 else { return nil }
+        let i = m.inverted()
+        let shrink = max(hypot(i.a, i.b), hypot(i.c, i.d))
+        return (SIMD4(Float(i.a), Float(i.b), Float(i.c), Float(i.d)), SIMD4(Float(i.tx), Float(i.ty), 1, Float(shrink)))
+    }
+
+    /// The finished picture: the page itself, or what the camera sees of it.
+    func throughCamera(_ page: MTLTexture, _ doc: AnimDocument, frame: Int, wait: Bool = false) -> MTLTexture {
+        guard let camera = doc.camera else { return page }
+        if picture?.width != camera.width || picture?.height != camera.height {
+            picture = Self.makeTexture(device, camera.width, camera.height, .rgba8Unorm)
+        }
+        guard let picture else { return page }
+        let m = camera.matrix(at: Double(frame), fps: doc.fps, canvasWidth: Double(width), canvasHeight: Double(height))
+        var u = CameraUniforms(axes: SIMD4(Float(m.a), Float(m.b), Float(m.c), Float(m.d)),
+                               origin: SIMD4(Float(m.tx), Float(m.ty), 0, Float(hypot(m.a, m.b))))
+        let pass = MTLRenderPassDescriptor()
+        clear(pass, picture)
+        run(wait: wait) { commands in
+            guard let e = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
+            e.setRenderPipelineState(cameraPipeline)
+            e.setFragmentBytes(&u, length: MemoryLayout<CameraUniforms>.stride, index: 0)
+            e.setFragmentTexture(page, index: 0)
+            e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            e.endEncoding()
+        }
+        return picture
+    }
+
+    /// Box around everything painted in a drawing, for the move tool's handles.
+    func bounds(of drawing: UUID) -> CGRect? {
+        guard let map = tiles[drawing], !map.isEmpty, let t = texture(for: drawing) else { return nil }
+        let side = CGFloat(TileGrid.side)
+        let area = map.keys.reduce(CGRect.null) { $0.union(CGRect(x: CGFloat($1.x) * side, y: CGFloat($1.y) * side, width: side, height: side)) }
+        return paintBounds(of: t, near: area)
+    }
+
     private func shownTexture(_ layer: AnimLayer, _ frame: Int) -> MTLTexture? {
         if layer.id == liveLayer { return live }
         return layer.exposure(at: frame).flatMap { texture(for: $0.drawing) }
     }
 
     /// All pixels of a finished composite, RGBA with premultiplied alpha.
-    func pixels(_ doc: AnimDocument, frame: Int, background: Bool = true) -> [UInt8] {
-        let t = composite(doc, frame: frame, background: background, wait: true)
-        var px = [UInt8](repeating: 0, count: width * height * 4)
-        px.withUnsafeMutableBytes { t.getBytes($0.baseAddress!, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0) }
+    func pixels(_ doc: AnimDocument, frame: Int, background: Bool = true, space: CGAffineTransform = .identity) -> [UInt8] {
+        read(composite(doc, frame: frame, background: background, space: space, wait: true))
+    }
+
+    private func read(_ t: MTLTexture) -> [UInt8] {
+        var px = [UInt8](repeating: 0, count: t.width * t.height * 4)
+        px.withUnsafeMutableBytes { t.getBytes($0.baseAddress!, bytesPerRow: t.width * 4, from: MTLRegionMake2D(0, 0, t.width, t.height), mipmapLevel: 0) }
         return px
     }
 
+    /// The finished picture at `frame`, through the camera if there is one.
     func image(_ doc: AnimDocument, frame: Int, background: Bool = true) -> CGImage? {
-        PixelImage.make(Data(pixels(doc, frame: frame, background: background)), width: width, height: height)
+        let t = throughCamera(composite(doc, frame: frame, background: background, wait: true), doc, frame: frame, wait: true)
+        return PixelImage.make(Data(read(t)), width: t.width, height: t.height)
     }
 
     /// `transform` maps canvas pixels to screen pixels.
@@ -501,7 +568,7 @@ final class Renderer {
         let scale = hypot(transform.a, transform.b)
         var u = DisplayUniforms(
             xAxis: SIMD4(Float(m.a), Float(m.b), 0, 0), yAxis: SIMD4(Float(m.c), Float(m.d), 0, 0), origin: SIMD4(Float(m.tx), Float(m.ty), 0, 0),
-            canvas: SIMD4(Float(width), Float(height), Float(scale), Float(options.gridSpacing)),
+            canvas: SIMD4(Float(source.width), Float(source.height), Float(scale), Float(options.gridSpacing)),
             flags: SIMD4(options.transparent ? 1 : 0, Float(options.symmetry.rawValue), 0, 0),
             surround: SIMD4(0.075, 0.078, 0.086, 1))
         let pass = MTLRenderPassDescriptor()

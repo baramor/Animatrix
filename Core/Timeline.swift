@@ -99,12 +99,17 @@ extension AnimLayer {
     }
 
     /// The nearest different drawings around `frame`, closest first.
-    func neighbors(of frame: Int, before: Int, after: Int) -> (previous: [UUID], next: [UUID]) {
+    func neighbors(of frame: Int, before: Int, after: Int) -> (previous: [Exposure], next: [Exposure]) {
         let current = exposure(at: frame)
         let past = exposures.filter { $0.end <= frame && $0.id != current?.id }.suffix(max(0, before)).reversed()
         let future = exposures.filter { $0.start > frame }.prefix(max(0, after))
-        return (past.map(\.drawing).filter { $0 != current?.drawing },
-                future.map(\.drawing).filter { $0 != current?.drawing })
+        return (past.filter { $0.drawing != current?.drawing }, future.filter { $0.drawing != current?.drawing })
+    }
+
+    /// Stretches the last drawing so it is still on screen at `frame`.
+    mutating func holdLast(through frame: Int) {
+        guard let last = exposures.indices.last, exposures[last].end <= frame else { return }
+        exposures[last].length = frame - exposures[last].start + 1
     }
 
     private mutating func shift(from index: Int, by delta: Int) {

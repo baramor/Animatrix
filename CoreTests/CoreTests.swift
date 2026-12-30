@@ -74,7 +74,7 @@ final class TimelineTests: XCTestCase {
     func testNeighborsClosestFirst() {
         let l = layer([1, 1, 2, 1]); let d = l.exposures.map(\.drawing)
         let n = l.neighbors(of: 3, before: 2, after: 2)
-        XCTAssertEqual(n.previous, [d[1], d[0]]); XCTAssertEqual(n.next, [d[3]])
+        XCTAssertEqual(n.previous.map(\.drawing), [d[1], d[0]]); XCTAssertEqual(n.next.map(\.drawing), [d[3]])
     }
     func testClipBase() {
         var doc = AnimDocument.new(name: "a", width: 10, height: 10, fps: 24)
@@ -134,6 +134,73 @@ final class StrokeTests: XCTestCase {
         XCTAssertEqual(sq[2].x, 30); XCTAssertEqual(sq[2].y, -30)
         let line = ShapeKind.line.stamps(from: .zero, to: CGPoint(x: 100, y: 0), even: false, brush: Brush.presets[2])
         XCTAssertEqual(line.last!.x, 100, accuracy: 1)
+    }
+}
+
+final class MotionTests: XCTestCase {
+    func motion(_ xs: [(Int, Double)], ease: Ease = .linear) -> Motion {
+        var m = Motion()
+        for (f, x) in xs { var p = Pose(); p.x = x; m.set(p, at: f) }
+        for i in m.keys.indices { m.keys[i].ease = ease }
+        return m
+    }
+    func testEaseEndsAndShape() {
+        for p in Ease.presets {
+            XCTAssertEqual(p.ease.value(0), 0, p.name); XCTAssertEqual(p.ease.value(1), 1, p.name)
+            XCTAssertEqual(p.ease.name, p.name)
+        }
+        for t in stride(from: 0.0, through: 1, by: 0.1) { XCTAssertEqual(Ease.linear.value(t), t, accuracy: 1e-6) }
+        XCTAssertLessThan(Ease.easeIn.value(0.3), 0.3); XCTAssertGreaterThan(Ease.easeOut.value(0.3), 0.3)
+        XCTAssertEqual(Ease.easeInOut.value(0.5), 0.5, accuracy: 1e-6)
+        XCTAssertGreaterThan(Ease.overshoot.value(0.8), 1); XCTAssertLessThan(Ease.anticipate.value(0.15), 0)
+        // The bounce must be continuous where its arcs meet.
+        for t in [1 / 2.75, 2 / 2.75, 2.5 / 2.75] { XCTAssertEqual(Ease(kind: .bounce).value(t - 1e-9), Ease(kind: .bounce).value(t + 1e-9), accuracy: 1e-5) }
+    }
+    func testInterpolationAndEditing() {
+        var m = motion([(10, 100), (0, 0), (20, 0)])
+        XCTAssertEqual(m.keys.map(\.frame), [0, 10, 20])
+        XCTAssertEqual(m.pose(at: 5).x, 50, accuracy: 1e-6); XCTAssertEqual(m.pose(at: -4).x, 0); XCTAssertEqual(m.pose(at: 99).x, 0)
+        m.move(m.keys[1].id, to: 20); XCTAssertEqual(m.keys[1].frame, 10)
+        m.move(m.keys[0].id, to: 30); XCTAssertEqual(m.keys.map(\.frame), [10, 20, 30])
+        var p = Pose(); p.scaleX = 0; p.opacity = 4; m.set(p, at: 10)
+        XCTAssertEqual(m.keys.count, 3); XCTAssertEqual(m.keys[0].pose.scaleX, 0.01); XCTAssertEqual(m.keys[0].pose.opacity, 1)
+        XCTAssertEqual(motion([(0, 0), (10, 100)], ease: Ease(kind: .hold)).pose(at: 9).x, 0)
+    }
+    func testCurvePassesThroughKeys() {
+        var m = motion([(0, 0), (10, 100), (20, 0)]); m.isCurved = true
+        XCTAssertEqual(m.pose(at: 10).x, 100, accuracy: 1e-6); XCTAssertEqual(m.pose(at: 10.001).x, 100, accuracy: 0.1)
+    }
+    func testMatrixAndPivot() {
+        var p = Pose(); p.rotation = 90; p.x = 5
+        let q = p.matrix(pivotX: 10, pivotY: 10).apply(20, 10)
+        XCTAssertEqual(q.x, 15, accuracy: 1e-9); XCTAssertEqual(q.y, 20, accuracy: 1e-9)
+        var m = Motion(); p.scaleX = 2; m.set(p, at: 3)
+        let before = m.matrix(at: 3, width: 100, height: 80).apply(7, 9)
+        m.setPivot(x: 1, y: 70, width: 100, height: 80)
+        let after = m.matrix(at: 3, width: 100, height: 80).apply(7, 9)
+        XCTAssertEqual(before.x, after.x, accuracy: 1e-9); XCTAssertEqual(before.y, after.y, accuracy: 1e-9)
+    }
+    func testCamera() {
+        var c = Camera(width: 200, height: 100)
+        var m = c.matrix(at: 0, fps: 24, canvasWidth: 1000, canvasHeight: 500).apply(0, 0)
+        XCTAssertEqual(m.x, 400); XCTAssertEqual(m.y, 200)
+        var p = Pose(); p.scaleX = 2; p.rotation = 30; p.x = 40; c.motion.set(p, at: 0)
+        m = c.matrix(at: 0, fps: 24, canvasWidth: 1000, canvasHeight: 500).apply(100, 50)
+        XCTAssertEqual(m.x, 540, accuracy: 1e-9); XCTAssertEqual(m.y, 250, accuracy: 1e-9)
+        c.shake = 10
+        XCTAssertEqual(c.pose(at: 7, fps: 24), c.pose(at: 7, fps: 24)); XCTAssertNotEqual(c.pose(at: 7, fps: 24).x, 40)
+        for f in 0..<200 { XCTAssertLessThanOrEqual(abs(c.pose(at: Double(f), fps: 24).x - 40), 10) }
+    }
+    func testOldFilmsStillOpenAndLengthFollowsKeys() throws {
+        var doc = AnimDocument.new(name: "old", width: 10, height: 10, fps: 24)
+        let text = String(decoding: try JSONEncoder().encode(doc), as: UTF8.self)
+        XCTAssertFalse(text.contains("motion") || text.contains("camera"))
+        XCTAssertEqual(try JSONDecoder().decode(AnimDocument.self, from: Data(text.utf8)).layers, doc.layers)
+        doc.layers[0].motion = motion([(0, 0), (12, 5)])
+        XCTAssertEqual(doc.frameCount, 13)
+        doc.layers[0].holdLast(through: 12)
+        XCTAssertEqual(doc.layers[0].exposures[0].length, 13)
+        doc.layers[0].holdLast(through: 3); XCTAssertEqual(doc.layers[0].exposures[0].length, 13)
     }
 }
 

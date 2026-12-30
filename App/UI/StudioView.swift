@@ -1,13 +1,14 @@
 import SwiftUI
 
 enum PanelKind: String, CaseIterable, Codable, Identifiable {
-    case color, brush, layers, onion, guides
+    case color, brush, layers, motion, onion, guides
     var id: String { rawValue }
     var title: String {
         switch self {
         case .color: return "Color"
         case .brush: return "Brushes"
         case .layers: return "Layers"
+        case .motion: return "Motion"
         case .onion: return "Onion Skin"
         case .guides: return "Guides and Input"
         }
@@ -17,6 +18,7 @@ enum PanelKind: String, CaseIterable, Codable, Identifiable {
         case .color: return "paintpalette"
         case .brush: return "slider.horizontal.3"
         case .layers: return "square.3.layers.3d"
+        case .motion: return "point.topleft.down.to.point.bottomright.curvepath"
         case .onion: return "circle.dotted.circle"
         case .guides: return "grid"
         }
@@ -59,9 +61,11 @@ struct StudioView: View {
     var body: some View {
         VStack(spacing: 0) {
             if !workspace.isFullScreen { topBar }
-            HStack(spacing: 0) {
-                if !workspace.isFullScreen { ToolRail(model: model, workspace: workspace) }
-                stage
+            GeometryReader { space in
+                HStack(spacing: 0) {
+                    if !workspace.isFullScreen { ToolRail(model: model, workspace: workspace, isShort: space.size.height < 730) }
+                    stage
+                }
             }
             if !workspace.isFullScreen { TimelinePanel(model: model, workspace: workspace) }
         }
@@ -94,6 +98,7 @@ struct StudioView: View {
             }
             .overlay(alignment: .bottom) { SelectionBar(model: model).padding(.bottom, 16) }
             .overlay(alignment: .top) { notice }
+            .overlay(alignment: .topLeading) { cameraBadge }
             .overlay(alignment: .bottomLeading) { if workspace.isFullScreen { fullScreenControls } }
         }
         .clipped()
@@ -104,6 +109,7 @@ struct StudioView: View {
         case .color: ColorPanel(model: model)
         case .brush: BrushPanel(model: model)
         case .layers: LayersPanel(model: model)
+        case .motion: MotionPanel(model: model)
         case .onion: OnionPanel(model: model)
         case .guides: GuidesPanel(model: model)
         }
@@ -123,6 +129,17 @@ struct StudioView: View {
             }
         }
         .animation(.snappy(duration: 0.25), value: model.notice)
+    }
+
+    @ViewBuilder private var cameraBadge: some View {
+        if model.looksThroughCamera && !workspace.isFullScreen {
+            Button { model.looksThroughCamera = false } label: {
+                Label("Leave camera view", systemImage: "video.fill").font(.footnote.weight(.semibold))
+                    .padding(.horizontal, 14).frame(height: 40)
+                    .foregroundStyle(Theme.onAccent).background(Theme.accent, in: RoundedRectangle(cornerRadius: 10))
+            }
+            .buttonStyle(PressStyle()).padding(14)
+        }
     }
 
     private var fullScreenControls: some View {
@@ -208,7 +225,7 @@ struct FloatingPanel<Content: View>: View {
     @GestureState private var drag = CGSize.zero
 
     private let width: CGFloat = 288
-    private var saved: CGSize { workspace.saved.offsets[kind.rawValue] ?? CGSize(width: kind == .layers ? 0 : -300, height: 0) }
+    private var saved: CGSize { workspace.saved.offsets[kind.rawValue] ?? CGSize(width: kind == .layers || kind == .motion ? 0 : -300, height: 0) }
 
     private func clamp(_ o: CGSize) -> CGSize {
         CGSize(width: min(0, max(-(space.width - width - 24), o.width)), height: max(0, min(space.height - 80, o.height)))
@@ -277,11 +294,14 @@ struct SelectionBar: View {
 struct ToolRail: View {
     @Bindable var model: StudioModel
     let workspace: Workspace
+    /// In landscape there is less height, so tools sit in two columns with the sliders side by side.
+    let isShort: Bool
 
     var body: some View {
+        let sliders = isShort ? AnyLayout(HStackLayout(spacing: 2)) : AnyLayout(VStackLayout(spacing: 8))
         VStack(spacing: 8) {
             ScrollView(showsIndicators: false) {
-                VStack(spacing: 2) {
+                LazyVGrid(columns: Array(repeating: GridItem(.fixed(42), spacing: 2), count: isShort ? 2 : 1), spacing: 2) {
                     ForEach(Tool.allCases, id: \.self) { tool in
                         IconButton(title: tool.title, symbol: tool.symbol, isOn: model.tool == tool, size: 42) { model.tool = tool }
                             .keyboardShortcut(tool.shortcut, modifiers: [])
@@ -289,8 +309,10 @@ struct ToolRail: View {
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            VerticalSlider(title: "Size", value: $model.brush.size, range: Brush.sizeRange, curve: 2.5) { $0 < 10 ? String(format: "%.1f", $0) : "\(Int($0))" }
-            VerticalSlider(title: "Opacity", value: $model.brush.opacity, range: 0.01...1, curve: 1) { "\(Int(($0 * 100).rounded()))%" }
+            sliders {
+                VerticalSlider(title: "Size", value: $model.brush.size, range: Brush.sizeRange, curve: 2.5) { $0 < 10 ? String(format: "%.1f", $0) : "\(Int($0))" }
+                VerticalSlider(title: "Opacity", value: $model.brush.opacity, range: 0.01...1, curve: 1) { "\(Int(($0 * 100).rounded()))%" }
+            }
             Button { workspace.toggle(.color) } label: {
                 RoundedRectangle(cornerRadius: 10).fill(Color(model.color))
                     .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.55), lineWidth: 2))
@@ -300,7 +322,7 @@ struct ToolRail: View {
             .accessibilityLabel("Color")
         }
         .padding(.vertical, 10)
-        .frame(width: 58)
+        .frame(width: isShort ? 100 : 58)
         .background(Theme.bar)
         .overlay(alignment: .trailing) { Theme.line.frame(width: 1) }
     }

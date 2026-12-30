@@ -98,6 +98,8 @@ struct AnimLayer: Codable, Hashable, Identifiable {
     var label = 0
     /// Always sorted by start and never overlapping.
     var exposures: [Exposure] = []
+    /// Optional so films saved before motion existed still open.
+    var motion: Motion?
 }
 
 struct FrameRange: Codable, Hashable {
@@ -118,6 +120,7 @@ struct AnimDocument: Codable, Hashable, Identifiable {
     /// Bottom layer first.
     var layers: [AnimLayer]
     var playbackRange: FrameRange?
+    var camera: Camera?
     var created = Date()
     var modified = Date()
 
@@ -129,7 +132,12 @@ struct AnimDocument: Codable, Hashable, Identifiable {
         return AnimDocument(name: name, width: width, height: height, fps: fps, layers: [layer])
     }
 
-    var frameCount: Int { max(1, layers.map { $0.exposures.last?.end ?? 0 }.max() ?? 1) }
+    /// Long enough for the last drawing and the last key.
+    var frameCount: Int {
+        let drawings = layers.map { $0.exposures.last?.end ?? 0 }.max() ?? 0
+        let keys = (layers.map(\.motion) + [camera?.motion]).compactMap { $0?.keys.last?.frame }.max() ?? 0
+        return max(1, drawings, keys + 1)
+    }
 
     /// The range that plays and exports, kept inside the film.
     var activeRange: FrameRange {

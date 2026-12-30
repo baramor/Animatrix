@@ -85,7 +85,32 @@ fragment float4 paintFragment(FullOut in [[stage_in]], constant PaintUniforms &u
 
 // MARK: Layer compositing
 
-struct LayerUniforms { float4 tint; float opacity; int blend; int clipped; int pad; };
+// Matrices run from the page to the layer's own pixels. origin.z is 1 when the
+// layer has moved; origin.w is how many layer pixels one page pixel covers.
+struct LayerUniforms {
+    float4 tint;
+    float4 axes, origin;
+    float4 clipAxes, clipOrigin;
+    float opacity; int blend; int clipped; int pad;
+};
+
+static float4 sampleLayer(texture2d<float, access::sample> t, uint2 at, float4 axes, float4 origin) {
+    if (origin.z < 0.5) { return t.read(at); }
+    constexpr sampler smooth(filter::linear, address::clamp_to_zero);
+    float2 size = float2(t.get_width(), t.get_height());
+    float2 p = float2(at) + 0.5;
+    float2 q = axes.xy * p.x + axes.zw * p.y + origin.xy;
+    if (origin.w < 1.3) { return t.sample(smooth, q / size, level(0)); }
+    // Shrunk artwork: average a small grid so thin lines don't flicker.
+    float4 sum = float4(0);
+    for (int j = 0; j < 3; j++) {
+        for (int i = 0; i < 3; i++) {
+            float2 o = (float2(i, j) - 1) / 3;
+            sum += t.sample(smooth, (q + axes.xy * o.x + axes.zw * o.y) / size, level(0));
+        }
+    }
+    return sum / 9;
+}
 
 static float3 softLight(float3 b, float3 s) {
     float3 d = select(sqrt(b), ((16 * b - 12) * b + 4) * b, b <= 0.25);
@@ -113,17 +138,17 @@ static float3 blendPixel(int mode, float3 b, float3 s) {
 }
 
 kernel void compositeLayer(texture2d<float, access::read> below [[texture(0)]],
-                           texture2d<float, access::read> layer [[texture(1)]],
-                           texture2d<float, access::read> clip [[texture(2)]],
+                           texture2d<float, access::sample> layer [[texture(1)]],
+                           texture2d<float, access::sample> clip [[texture(2)]],
                            texture2d<float, access::write> out [[texture(3)]],
                            constant LayerUniforms &u [[buffer(0)]],
                            uint2 at [[thread_position_in_grid]]) {
     if (at.x >= out.get_width() || at.y >= out.get_height()) { return; }
     float4 b = below.read(at);
-    float4 s = layer.read(at);
+    float4 s = sampleLayer(layer, at, u.axes, u.origin);
     s.rgb = mix(s.rgb, u.tint.rgb * s.a, u.tint.a);        // onion skins
     s *= u.opacity;
-    if (u.clipped != 0) { s *= clip.read(at).a; }
+    if (u.clipped != 0) { s *= sampleLayer(clip, at, u.clipAxes, u.clipOrigin).a; }
     float3 result;
     if (u.blend == 0) {
         result = s.rgb + b.rgb * (1 - s.a);
@@ -164,6 +189,25 @@ fragment float4 placeFragment(PlaceOut in [[stage_in]], texture2d<float> t [[tex
     constexpr sampler smooth(filter::linear, address::clamp_to_zero);
     constexpr sampler crisp(filter::nearest, address::clamp_to_zero);
     return u.canvas.z > 0.5 ? t.sample(crisp, in.uv) : t.sample(smooth, in.uv);
+}
+
+// MARK: Camera
+
+struct CameraUniforms { float4 axes; float4 origin; };     // picture pixels to page pixels
+fragment float4 cameraFragment(FullOut in [[stage_in]], texture2d<float> page [[texture(0)]],
+                               constant CameraUniforms &u [[buffer(0)]]) {
+    constexpr sampler smooth(filter::linear, address::clamp_to_zero);
+    float2 size = float2(page.get_width(), page.get_height());
+    float2 q = u.axes.xy * in.position.x + u.axes.zw * in.position.y + u.origin.xy;
+    int n = clamp(int(ceil(u.origin.w)), 1, 4);
+    float4 sum = float4(0);
+    for (int j = 0; j < n; j++) {
+        for (int i = 0; i < n; i++) {
+            float2 o = (float2(i, j) + 0.5) / float(n) - 0.5;
+            sum += page.sample(smooth, (q + u.axes.xy * o.x + u.axes.zw * o.y) / size);
+        }
+    }
+    return sum / float(n * n);
 }
 
 // MARK: Putting the canvas on screen

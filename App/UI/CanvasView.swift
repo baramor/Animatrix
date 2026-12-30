@@ -30,6 +30,12 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
 
     private let outline = CAShapeLayer()
     private let handles = CAShapeLayer()
+    private let trail = CAShapeLayer()
+    private let trailDots = CAShapeLayer()
+    private let trailKeys = CAShapeLayer()
+    private let pivotMark = CAShapeLayer()
+    private var boxCache: (drawing: UUID, tiles: Int, box: CGRect?)?
+    private var strokeBrush: Brush?
     private let pan = UIPanGestureRecognizer()
     private let pinch = UIPinchGestureRecognizer()
     private let rotate = UIRotationGestureRecognizer()
@@ -40,6 +46,11 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         case moveSelection(last: CGPoint)
         case scaleSelection(anchor: CGPoint, last: CGPoint)
         case turnSelection(center: CGPoint, last: CGPoint)
+        /// Points here are on the page, not in the layer.
+        case movePose(last: CGPoint)
+        case scalePose(center: CGPoint, last: CGPoint)
+        case turnPose(center: CGPoint, last: CGPoint)
+        case movePivot
     }
 
     init(model: StudioModel) {
@@ -62,8 +73,20 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         handles.fillColor = UIColor.white.cgColor
         handles.strokeColor = UIColor(Theme.accent).cgColor
         handles.lineWidth = 2
+        trail.fillColor = nil
+        trail.strokeColor = UIColor(Theme.playhead).cgColor
+        trail.lineWidth = 1.5
+        trailDots.fillColor = UIColor(Theme.playhead).cgColor
+        trailKeys.fillColor = UIColor.white.cgColor
+        trailKeys.strokeColor = UIColor(Theme.playhead).cgColor
+        trailKeys.lineWidth = 2
+        pivotMark.fillColor = nil
+        pivotMark.strokeColor = UIColor(Theme.accent).cgColor
+        pivotMark.lineWidth = 2
+        for l in [trail, trailDots, trailKeys] { layer.addSublayer(l) }
         layer.addSublayer(outline)
         layer.addSublayer(handles)
+        layer.addSublayer(pivotMark)
 
         for g in [pan, pinch, rotate] as [UIGestureRecognizer] {
             g.delegate = self
@@ -140,15 +163,16 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         }
         guard model.compositeDirty || model.viewDirty, metalLayer.drawableSize.width > 0, metalLayer.drawableSize.height > 0 else { return }
         if model.compositeDirty || shown == nil {
-            shown = model.renderer.composite(model.document, frame: model.currentFrame, activeLayer: model.activeLayerID,
-                                             onion: model.isPlaying ? nil : model.onion)
+            let page = model.renderer.composite(model.document, frame: model.currentFrame, activeLayer: model.activeLayerID,
+                                                onion: model.isPlaying || model.looksThroughCamera ? nil : model.onion)
+            shown = model.looksThroughCamera ? model.renderer.throughCamera(page, model.document, frame: model.currentFrame) : page
         }
         model.compositeDirty = false
         model.viewDirty = false
         updateOutline()
         let s = metalLayer.contentsScale
         var options = DisplayOptions(transparent: model.document.transparentBackground)
-        if !model.isPlaying {
+        if !model.isPlaying && !model.looksThroughCamera {
             options.gridSpacing = model.gridSpacing
             options.symmetry = model.symmetry
         }
@@ -160,30 +184,122 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         handles.path = nil
+        updateMotionMarks()
         if let s = model.selection {
             let corners = selectionCorners(s)
-            let p = CGMutablePath()
-            p.addLines(between: corners)
-            p.closeSubpath()
-            let knob = turnKnob(corners)
-            p.move(to: midpoint(corners[0], corners[1]))
-            p.addLine(to: knob)
-            outline.path = p
-            let dots = CGMutablePath()
-            for c in corners + [knob] { dots.addEllipse(in: CGRect(x: c.x - 6, y: c.y - 6, width: 12, height: 12)) }
-            handles.path = dots
+            outline.path = boxPath(corners)
+            handles.path = dotPath(corners + [turnKnob(corners)], 6)
         } else if lasso.count > 1 {
             let p = CGMutablePath()
-            p.addLines(between: lasso.map { $0.applying(view) })
+            p.addLines(between: lasso.map { $0.applying(art) })
             outline.path = p
+        } else if let corners = poseCorners() {
+            outline.path = boxPath(corners)
+            handles.path = dotPath(corners + [turnKnob(corners)], 6)
+        } else if model.document.camera != nil, !model.looksThroughCamera {
+            // The camera's frame stays faintly in view while drawing.
+            outline.path = boxPath(cameraCorners(), knob: false)
         } else {
             outline.path = nil
         }
     }
 
+    private func boxPath(_ corners: [CGPoint], knob: Bool = true) -> CGPath {
+        let p = CGMutablePath()
+        p.addLines(between: corners)
+        p.closeSubpath()
+        if knob {
+            p.move(to: midpoint(corners[0], corners[1]))
+            p.addLine(to: turnKnob(corners))
+        }
+        return p
+    }
+    private func dotPath(_ points: [CGPoint], _ r: CGFloat) -> CGPath {
+        let p = CGMutablePath()
+        for c in points { p.addEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)) }
+        return p
+    }
+
+    // MARK: Motion handles
+
+    private var isMoving: Bool { model.tool == .move && !model.isPlaying && !model.looksThroughCamera }
+
+    private func cameraCorners() -> [CGPoint] {
+        guard let c = model.document.camera else { return [] }
+        let m = CGAffineTransform(c.matrix(at: Double(model.currentFrame), fps: model.document.fps, canvasWidth: Double(model.document.width), canvasHeight: Double(model.document.height)))
+        let w = CGFloat(c.width), h = CGFloat(c.height)
+        return [CGPoint.zero, CGPoint(x: w, y: 0), CGPoint(x: w, y: h), CGPoint(x: 0, y: h)].map { $0.applying(m.concatenating(view)) }
+    }
+
+    /// Corners of whatever the move tool is holding.
+    private func poseCorners() -> [CGPoint]? {
+        guard isMoving else { return nil }
+        if case .camera = model.motionTarget { return cameraCorners() }
+        guard let drawing = model.activeExposure?.drawing else { return nil }
+        // Finding the painted area is slow, so only repeat it when the drawing changes.
+        let revision = model.renderer.revision
+        if boxCache?.drawing != drawing || boxCache?.tiles != revision { boxCache = (drawing, revision, model.renderer.bounds(of: drawing)) }
+        guard let b = boxCache?.box else { return nil }
+        return [CGPoint(x: b.minX, y: b.minY), CGPoint(x: b.maxX, y: b.minY), CGPoint(x: b.maxX, y: b.maxY), CGPoint(x: b.minX, y: b.maxY)].map { $0.applying(art) }
+    }
+
+    /// Where the target turns and scales, on the page.
+    private func pivotPoint(at frame: Double? = nil) -> CGPoint {
+        let w = Double(model.document.width), h = Double(model.document.height)
+        let m = model.motion(of: model.motionTarget)
+        let pose = m.pose(at: frame ?? Double(model.currentFrame))
+        let p: (x: Double, y: Double)
+        if case .camera = model.motionTarget { p = (w / 2, h / 2) } else { p = m.pivot(width: w, height: h) }
+        return CGPoint(x: p.x + pose.x, y: p.y + pose.y)
+    }
+
+    /// The path through time. Dots are frames, so their spacing shows the speed; rings are keys.
+    private func updateMotionMarks() {
+        for l in [trail, trailDots, trailKeys, pivotMark] { l.path = nil }
+        guard isMoving else { return }
+        if case .layer = model.motionTarget, model.activeExposure != nil {
+            let c = pivotPoint().applying(view)
+            let p = CGMutablePath()
+            p.addEllipse(in: CGRect(x: c.x - 7, y: c.y - 7, width: 14, height: 14))
+            for (dx, dy) in [(11.0, 0.0), (0, 11)] {
+                p.move(to: CGPoint(x: c.x - dx, y: c.y - dy))
+                p.addLine(to: CGPoint(x: c.x + dx, y: c.y + dy))
+            }
+            pivotMark.path = p
+        }
+        let keys = model.motion(of: model.motionTarget).keys
+        guard model.showsTrail, let first = keys.first?.frame, let last = keys.last?.frame, last > first, last - first < 5000 else { return }
+        let points = (first...last).map { pivotPoint(at: Double($0)).applying(view) }
+        let line = CGMutablePath()
+        line.addLines(between: points)
+        trail.path = line
+        trailDots.path = dotPath(points, 2.2)
+        trailKeys.path = dotPath(keys.map { points[$0.frame - first] }, 5)
+    }
+
+    private func beginPose(at p: CGPoint) {
+        guard let corners = poseCorners() else {
+            model.show("Nothing is drawn here to move.")
+            return
+        }
+        let c = pagePoint(p), pivot = pivotPoint()
+        func near(_ q: CGPoint) -> Bool { hypot(q.x - p.x, q.y - p.y) < 26 }
+        var isCamera = false
+        if case .camera = model.motionTarget { isCamera = true }
+        if near(turnKnob(corners)) {
+            action = .turnPose(center: pivot, last: c)
+        } else if corners.contains(where: near) {
+            action = .scalePose(center: pivot, last: c)
+        } else if !isCamera && near(pivot.applying(view)) {
+            action = .movePivot
+        } else {
+            action = .movePose(last: c)
+        }
+    }
+
     /// Top-left, top-right, bottom-right, bottom-left, in view points.
     private func selectionCorners(_ s: Selection) -> [CGPoint] {
-        let b = s.bounds, m = s.transform.concatenating(view)
+        let b = s.bounds, m = s.transform.concatenating(art)
         return [CGPoint(x: b.minX, y: b.minY), CGPoint(x: b.maxX, y: b.minY), CGPoint(x: b.maxX, y: b.maxY), CGPoint(x: b.minX, y: b.maxY)].map { $0.applying(m) }
     }
     private func midpoint(_ a: CGPoint, _ b: CGPoint) -> CGPoint { CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2) }
@@ -205,7 +321,8 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
 
     func fit() {
         guard bounds.width > 0, bounds.height > 0 else { return }
-        let w = CGFloat(model.document.width), h = CGFloat(model.document.height)
+        let through = model.looksThroughCamera
+        let w = CGFloat(through ? model.document.outputWidth : model.document.width), h = CGFloat(through ? model.document.outputHeight : model.document.height)
         let s = min((bounds.width - 40) / w, (bounds.height - 40) / h)
         isFitted = true
         setView(CGAffineTransform(translationX: (bounds.width - w * s) / 2, y: (bounds.height - h * s) / 2).scaledBy(x: s, y: s))
@@ -214,7 +331,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     /// Applies a gesture to the selection if there is one, otherwise to the view.
     private func navigate(_ change: CGAffineTransform) {
         if model.selection != nil {
-            let inCanvas = view.concatenating(change).concatenating(view.inverted())
+            let inCanvas = art.concatenating(change).concatenating(art.inverted())
             model.transformSelection { $0 = $0.concatenating(inCanvas) }
         } else {
             let next = view.concatenating(change)
@@ -293,7 +410,10 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         cancelAction()
     }
 
-    private func canvasPoint(_ p: CGPoint) -> CGPoint { p.applying(view.inverted()) }
+    /// The active layer's own pixels to view points. Differs from `view` once the layer has moved.
+    private var art: CGAffineTransform { model.activeMatrix.concatenating(view) }
+    private func canvasPoint(_ p: CGPoint) -> CGPoint { p.applying(art.inverted()) }
+    private func pagePoint(_ p: CGPoint) -> CGPoint { p.applying(view.inverted()) }
 
     private func sample(_ t: UITouch) -> StrokeSample {
         let p = canvasPoint(t.preciseLocation(in: self))
@@ -301,7 +421,8 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         // A relaxed stroke reads about 1.0, so scale to leave room on both sides.
         let pressure = pow(min(1, max(0, t.force / 3)), 0.6)
         let tilt = min(1, max(0, (.pi / 4 - t.altitudeAngle) / (.pi / 6)))
-        let turn = atan2(view.b, view.a)
+        let art = self.art
+        let turn = atan2(art.b, art.a)
         return StrokeSample(position: p, pressure: pressure, tilt: tilt, azimuth: t.azimuthAngle(in: self) - turn)
     }
 
@@ -312,17 +433,22 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         case .brush, .eraser:
             guard model.canPaint() else { return }
             action = .stroke
-            builder = StrokeBuilder(brush: model.brush, seed: UInt64.random(in: 1...UInt64.max))
+            strokeBrush = scaledBrush()
+            builder = StrokeBuilder(brush: strokeBrush!, seed: UInt64.random(in: 1...UInt64.max))
             model.renderer.beginStroke()
             add(sample(t))
         case .line, .rectangle, .ellipse:
             guard model.canPaint(), let kind = model.tool.shape else { return }
+            strokeBrush = scaledBrush()
             action = .shape(kind, from: c, to: c)
+        case .move:
+            if model.looksThroughCamera { model.show("Leave the camera view to move things.") } else { beginPose(at: p) }
         case .fill:
             model.fill(at: c)
         case .eyedropper:
+            guard !model.looksThroughCamera else { model.show("Leave the camera view to pick colors."); return }
             action = .pick
-            model.pickColor(at: c)
+            model.pickColor(at: pagePoint(p))
         case .lasso:
             if let s = model.selection {
                 let corners = selectionCorners(s)
@@ -344,6 +470,13 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         }
     }
 
+    /// Keeps the mark the size it looks in the tool rail, however far the layer is scaled.
+    private func scaledBrush() -> Brush {
+        var b = model.brush
+        if !b.isPixel { b.size /= max(0.02, Double(model.activeMatrix.meanScale)) }
+        return b
+    }
+
     private func add(_ s: StrokeSample) {
         guard let stamps = builder?.add(s) else { return }
         send(stamps)
@@ -351,7 +484,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
 
     private func send(_ stamps: [Stamp]) {
         let w = Double(model.document.width), h = Double(model.document.height)
-        model.renderer.add(stamps.flatMap { model.symmetry.mirrored($0, width: w, height: h) }, brush: model.brush)
+        model.renderer.add(stamps.flatMap { model.symmetry.mirrored($0, width: w, height: h) }, brush: strokeBrush ?? model.brush)
         strokeDirty = true
     }
 
@@ -364,8 +497,30 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         case .shape(let kind, let from, _):
             action = .shape(kind, from: from, to: c)
             model.renderer.beginStroke()
-            send(kind.stamps(from: from, to: c, even: model.evenShapes, brush: model.brush))
-        case .pick: model.pickColor(at: c)
+            send(kind.stamps(from: from, to: c, even: model.evenShapes, brush: strokeBrush ?? model.brush))
+        case .pick: model.pickColor(at: pagePoint(last.preciseLocation(in: self)))
+        case .movePose(let from):
+            let q = pagePoint(last.preciseLocation(in: self))
+            action = .movePose(last: q)
+            model.setPose { $0.x += q.x - from.x; $0.y += q.y - from.y }
+        case .scalePose(let center, let from):
+            let q = pagePoint(last.preciseLocation(in: self))
+            let old = hypot(from.x - center.x, from.y - center.y), new = hypot(q.x - center.x, q.y - center.y)
+            guard old > 1, new > 2 else { return }
+            action = .scalePose(center: center, last: q)
+            // A bigger camera frame sees more, so its zoom goes down.
+            var k = new / old
+            if case .camera = model.motionTarget { k = old / new }
+            model.setPose { $0.scaleX *= k; $0.scaleY *= k }
+        case .turnPose(let center, let from):
+            let q = pagePoint(last.preciseLocation(in: self))
+            action = .turnPose(center: center, last: q)
+            let d = atan2(q.y - center.y, q.x - center.x) - atan2(from.y - center.y, from.x - center.x)
+            model.setPose { $0.rotation += atan2(sin(d), cos(d)) * 180 / .pi }
+        case .movePivot:
+            model.editMotion("Move Pivot", of: model.motionTarget, live: true) {
+                $0.setPivot(x: c.x, y: c.y, width: Double(model.document.width), height: Double(model.document.height))
+            }
         case .lasso:
             lasso += touches.map { canvasPoint($0.preciseLocation(in: self)) }
             model.viewDirty = true
@@ -400,6 +555,10 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
                 p.closeSubpath()
                 model.select(p)
             }
+        case .movePose: model.endLiveEdit("Move")
+        case .scalePose: model.endLiveEdit("Scale")
+        case .turnPose: model.endLiveEdit("Rotate")
+        case .movePivot: model.endLiveEdit("Move Pivot")
         default: break
         }
         reset()
@@ -413,6 +572,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     private func cancelAction() {
         switch action {
         case .stroke, .shape: model.renderer.endPreview()
+        case .movePose, .scalePose, .turnPose, .movePivot: model.cancelLiveEdit()
         default: break
         }
         reset()
