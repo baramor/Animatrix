@@ -89,6 +89,8 @@ final class FilmModel {
         guard settle() else { return false }
         do {
             let next = try Self.load(scene, film, store)
+            next.color = studio.color
+            (next.loops, next.speed, next.copiedEffects, next.showsEffects) = (studio.loops, studio.speed, studio.copiedEffects, studio.showsEffects)
             studio.onSave = nil
             studio.soundPlayer.shutDown()
             studio = next

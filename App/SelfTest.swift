@@ -371,7 +371,9 @@ enum SelfTest {
                 f.addScene(opens: true)
                 let green = f.current
                 f.studio.edit("Green") { $0.background = RGBA(r: 0, g: 1, b: 0); $0.camera = Camera(width: 200, height: 200) }
+                f.studio.color = RGBA(r: 0.2, g: 0.4, b: 0.6)
                 check("scenes: open one by one", f.open(first.id) && f.studio.document.background.r == 1 && f.film.scenes.map(\.frames) == [10, 10, 2], "\(f.film.scenes.map(\.frames))")
+                check("scenes: paint color stays", f.studio.color == RGBA(r: 0.2, g: 0.4, b: 0.6))
                 f.editScene(first.id, "c") { $0.change = SceneChange(kind: .dissolve, frames: 3) }
                 f.editScene(blue, "c") { $0.change = SceneChange(kind: .fadeBlack, frames: 4) }
                 f.editScene(green, "l") { $0.length = 13 }
