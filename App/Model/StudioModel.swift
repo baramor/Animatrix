@@ -210,6 +210,7 @@ final class StudioModel {
         guard let step = history.undo() else { return }
         for p in step.patches.reversed() { renderer.apply(p, undo: true) }
         document = step.documentBefore
+        currentFrame = min(currentFrame, document.frameCount - 1)
         changed(step.patches.map(\.drawing))
     }
 
@@ -218,6 +219,7 @@ final class StudioModel {
         guard selection == nil, let step = history.redo() else { return }
         for p in step.patches { renderer.apply(p, undo: false) }
         document = step.documentAfter
+        currentFrame = min(currentFrame, document.frameCount - 1)
         changed(step.patches.map(\.drawing))
     }
 

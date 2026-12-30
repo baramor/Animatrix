@@ -604,9 +604,11 @@ enum PixelImage {
         let samples = Int32(max(1, (step / stride) * (step / stride)))
         var out = Data(count: w * h * 4)
         for i in 0..<w * h {
-            // Boost faint coverage; keep color no greater than alpha.
-            let a = min(255, sum[i * 4 + 3] * 2 / samples)
-            for c in 0..<3 { out[i * 4 + c] = UInt8(min(a, sum[i * 4 + c] * 2 / samples)) }
+            // Boost faint coverage, scaling color by the same amount so hues hold.
+            let total = sum[i * 4 + 3]
+            guard total > 0 else { continue }
+            let a = min(255, total * 2 / samples)
+            for c in 0..<3 { out[i * 4 + c] = UInt8(min(a, Int32(Int(sum[i * 4 + c]) * Int(a) / Int(total)))) }
             out[i * 4 + 3] = UInt8(a)
         }
         return make(out, width: w, height: h)

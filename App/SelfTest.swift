@@ -101,7 +101,9 @@ enum SelfTest {
             shape(.ellipse, CGPoint(x: 200, y: 100), CGPoint(x: 400, y: 300))
             m.addDrawing()
             m.undo()
+            check("undo brings the playhead back inside the film", m.activeExposure != nil)
             m.duplicateDrawing()
+            check("duplicate copies the drawing", m.document.frameCount == 6 && near(px(400, 200), [128, 0, 128, 255], 4), "\(px(400, 200))")
 
             // Save and reopen.
             let frames = (0..<m.document.frameCount).map { r.pixels(m.document, frame: $0) }
@@ -135,10 +137,11 @@ enum SelfTest {
             }
 
             // Playback keeps to the clock.
+            m.go(to: 0)
             m.togglePlayback()
             try await Task.sleep(for: .milliseconds(100))
             m.tick()
-            check("playback advances", m.isPlaying && m.currentFrame > 0 || m.document.frameCount == 1, "frame \(m.currentFrame)")
+            check("playback advances", m.isPlaying && m.currentFrame > 0, "frame \(m.currentFrame)")
             m.stop()
             try? FileManager.default.removeItem(at: root)
         } catch { check("setup", false, error.localizedDescription) }

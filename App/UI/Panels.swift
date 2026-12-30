@@ -147,13 +147,15 @@ struct BrushPanel: View {
                     LabeledSlider(title: "Roundness", value: $model.brush.roundness, range: 0.1...1)
                     LabeledSlider(title: "Spacing", value: $model.brush.spacing, range: 0.02...1.5)
                     LabeledSlider(title: "Flow", value: $model.brush.flow, range: 0.02...1)
-                    Picker("Angle", selection: $model.brush.angle) {
-                        Text("Fixed").tag(Brush.Angle.fixed)
-                        Text("Follows stroke").tag(Brush.Angle.followsStroke)
-                        Text("Follows pencil").tag(Brush.Angle.followsPencil)
-                        Text("Random").tag(Brush.Angle.random)
+                    LabeledContent("Angle") {
+                        Picker("Angle", selection: $model.brush.angle) {
+                            Text("Fixed").tag(Brush.Angle.fixed)
+                            Text("Follows stroke").tag(Brush.Angle.followsStroke)
+                            Text("Follows pencil").tag(Brush.Angle.followsPencil)
+                            Text("Random").tag(Brush.Angle.random)
+                        }
                     }
-                    .pickerStyle(.menu)
+                    .font(.footnote)
                 }
                 group("Pressure and tilt") {
                     LabeledSlider(title: "Pressure to size", value: $model.brush.pressureSize)

@@ -119,7 +119,7 @@ struct NewFilmView: View {
                         LabeledContent("Height") { TextField("Height", value: $height, format: .number.grouping(.never)).keyboardType(.numberPad).multilineTextAlignment(.trailing) }
                     }
                 } footer: {
-                    Text(isValid ? "\(width) × \(height) pixels" : "Width and height must be between 16 and 4096.").monospacedDigit()
+                    Text(verbatim: isValid ? "\(width) × \(height) pixels" : "Width and height must be between 16 and 4096.").monospacedDigit()
                 }
                 Picker("Frame rate", selection: $fps) { ForEach(AnimDocument.frameRates, id: \.self) { Text("\($0) fps").tag($0) } }
             }

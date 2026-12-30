@@ -149,7 +149,7 @@ struct StudioView: View {
             Button { showsFilm = true } label: {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(model.document.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Text("\(model.document.width) × \(model.document.height), \(model.document.fps) fps").font(.caption).foregroundStyle(Theme.dim).monospacedDigit()
+                    Text(verbatim: "\(model.document.width) × \(model.document.height), \(model.document.fps) fps").font(.caption).foregroundStyle(Theme.dim).monospacedDigit()
                 }
                 .contentShape(Rectangle())
             }

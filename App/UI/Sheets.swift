@@ -57,7 +57,7 @@ struct ExportView: View {
                     Picker("Format", selection: $options.format) { ForEach(ExportOptions.Format.allCases) { Text($0.title).tag($0) } }
                     Picker("Size", selection: $options.scale) {
                         ForEach(scales, id: \.self) { s in
-                            Text("\(Int(Double(model.document.width) * s)) × \(Int(Double(model.document.height) * s))").tag(s)
+                            Text(verbatim: "\(Int(Double(model.document.width) * s)) × \(Int(Double(model.document.height) * s))").tag(s)
                         }
                     }
                     if options.format.allowsTransparency { Toggle("Transparent background", isOn: $options.transparent) }

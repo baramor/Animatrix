@@ -30,7 +30,8 @@ struct RootView: View {
             if flags.contains("-selftest") { await SelfTest.run(); exit(0) }
             if flags.contains("-landscape") {
                 let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene
-                scene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
+                try? await Task.sleep(for: .seconds(2))
+                scene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { print("ROTATE \($0)") }
                 var w = Workspace.Saved()
                 w.open = [.layers, .brush]
                 Settings.save(w, "workspace")
@@ -88,7 +89,8 @@ struct RootView: View {
             }
         }
         m.activate(m.document.layers[0].id)
-        m.go(to: 6)
+        m.go(to: ProcessInfo.processInfo.arguments.contains("-brushes") ? 0 : 6)
+        if ProcessInfo.processInfo.arguments.contains("-play") { m.loops = true; m.togglePlayback() }
     }
     #endif
 }
