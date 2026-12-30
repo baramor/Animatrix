@@ -276,3 +276,205 @@ fragment float4 displayFragment(FullOut in [[stage_in]], texture2d<float> t [[te
     }
     return float4(c.rgb, 1);
 }
+
+// MARK: Effects
+
+constexpr sampler emptyEdge(filter::linear, address::clamp_to_zero);
+constexpr sampler heldEdge(filter::linear, address::clamp_to_edge);
+
+/// `heldEdges` is for finished pictures, whose borders should blur into themselves and not into nothing.
+static float4 look(texture2d<float, access::sample> t, float2 uv, bool heldEdges) {
+    return heldEdges ? t.sample(heldEdge, uv, level(0)) : t.sample(emptyEdge, uv, level(0));
+}
+
+kernel void placeLayer(texture2d<float, access::sample> layer [[texture(0)]], texture2d<float, access::write> out [[texture(1)]],
+                       constant LayerUniforms &u [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
+    if (at.x >= out.get_width() || at.y >= out.get_height()) { return; }
+    out.write(sampleLayer(layer, at, u.axes, u.origin), at);
+}
+
+// x: how many times smaller, y: held edges, z: brightness to keep, w: whether to use z
+kernel void shrinkPicture(texture2d<float, access::sample> t [[texture(0)]], texture2d<float, access::write> out [[texture(1)]],
+                          constant float4 &u [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
+    if (at.x >= out.get_width() || at.y >= out.get_height()) { return; }
+    float2 size = float2(t.get_width(), t.get_height());
+    int n = max(1, int(u.x) / 2);
+    float4 sum = float4(0);
+    for (int j = 0; j < n; j++) {
+        for (int i = 0; i < n; i++) {
+            float2 p = (float2(at) + (float2(i, j) + 0.5) / float(n)) * u.x;
+            sum += look(t, p / size, u.y > 0.5);
+        }
+    }
+    sum /= float(n * n);
+    if (u.w > 0.5) {
+        float bright = max(sum.r, max(sum.g, sum.b));
+        sum *= smoothstep(u.z - 0.05, u.z + 0.2, bright);
+    }
+    out.write(sum, at);
+}
+
+// xy: direction, z: spread, w: held edges
+kernel void blurLine(texture2d<float, access::sample> t [[texture(0)]], texture2d<float, access::write> out [[texture(1)]],
+                     constant float4 &u [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
+    if (at.x >= out.get_width() || at.y >= out.get_height()) { return; }
+    float2 size = float2(t.get_width(), t.get_height()), p = float2(at) + 0.5;
+    int reach = clamp(int(ceil(u.z * 3)), 1, 30);
+    float4 sum = float4(0);
+    float total = 0;
+    for (int i = -reach; i <= reach; i++) {
+        float w = exp(-float(i * i) / (2 * u.z * u.z));
+        sum += look(t, (p + u.xy * float(i)) / size, u.w > 0.5) * w;
+        total += w;
+    }
+    out.write(sum / total, at);
+}
+
+/// For outlines: how far each pixel is from paint along its own row.
+kernel void rowDistance(texture2d<float, access::read> t [[texture(0)]], texture2d<float, access::write> out [[texture(1)]],
+                        constant float4 &u [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
+    if (at.x >= out.get_width() || at.y >= out.get_height()) { return; }
+    int reach = int(ceil(u.x)) + 1, w = int(t.get_width());
+    float best = 1000;
+    for (int i = -reach; i <= reach; i++) {
+        int x = int(at.x) + i;
+        if (x < 0 || x >= w) { continue; }
+        float a = t.read(uint2(uint(x), at.y)).a;
+        // Half-covered edge pixels count as slightly further away, which keeps the outline smooth.
+        if (a > 0.02) { best = min(best, abs(float(i)) + (1 - a)); }
+    }
+    out.write(float4(best), at);
+}
+
+struct EffectUniforms { float4 a, b, c0, c1, c2; int kind; float time; uint seed; float auxScale; };
+
+static float3 straight(float4 c) { return c.a > 0 ? saturate(c.rgb / c.a) : float3(0); }
+static float brightness(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
+static float2 seedShift(uint seed) { return float2(float(seed % 97u) * 17.31, float(seed % 89u) * 23.77); }
+static float4 behind(float4 front, float4 back) { return front + back * (1 - front.a); }
+
+kernel void applyEffect(texture2d<float, access::sample> t [[texture(0)]], texture2d<float, access::sample> aux [[texture(1)]],
+                        texture2d<float, access::write> out [[texture(2)]], constant EffectUniforms &u [[buffer(0)]],
+                        constant float4 *table [[buffer(1)]], uint2 at [[thread_position_in_grid]]) {
+    if (at.x >= out.get_width() || at.y >= out.get_height()) { return; }
+    float2 size = float2(t.get_width(), t.get_height()), p = float2(at) + 0.5;
+    float2 auxSize = float2(aux.get_width(), aux.get_height());
+    bool held = u.b.w > 0.5;
+    float4 s = t.read(at), r = s;
+    float3 c = straight(s);
+    switch (u.kind) {
+        case 0: r = look(aux, p * u.auxScale / auxSize, held); break;
+        case 1: {                                          // motion blur along a.xy
+            int n = clamp(int(length(u.a.xy)) + 1, 2, 72);
+            r = float4(0);
+            for (int i = 0; i < n; i++) { r += look(t, (p + u.a.xy * (float(i) / float(n - 1) - 0.5)) / size, held); }
+            r /= float(n);
+            break;
+        }
+        case 2: {                                          // glow
+            float g = saturate(look(aux, p * u.auxScale / auxSize, false).a * u.a.x);
+            r = behind(s, float4(u.c0.rgb * g, g));
+            r.rgb = min(r.rgb + u.c0.rgb * g * 0.3 * s.a, float3(r.a));
+            break;
+        }
+        case 3: {                                          // bloom
+            float3 g = saturate(look(aux, p * u.auxScale / auxSize, held).rgb * u.a.x);
+            float a = max(s.a, max(g.r, max(g.g, g.b)));
+            r = float4(min(s.rgb + g - s.rgb * g, float3(a)), a);
+            break;
+        }
+        case 4: {                                          // drop shadow
+            float a = look(aux, (p - u.a.xy) * u.auxScale / auxSize, false).a * u.a.z;
+            r = behind(s, float4(u.c0.rgb * a, a));
+            break;
+        }
+        case 5: {                                          // outline
+            int reach = int(ceil(u.a.x)) + 1, h = int(t.get_height());
+            float best = 1000;
+            for (int i = -reach; i <= reach; i++) {
+                int y = int(at.y) + i;
+                if (y < 0 || y >= h) { continue; }
+                best = min(best, length(float2(aux.read(uint2(at.x, uint(y))).r, float(i))));
+            }
+            float a = saturate(u.a.x - best + 0.5);
+            r = behind(s, float4(u.c0.rgb * a, a));
+            break;
+        }
+        case 6: {                                          // exposure, contrast, warmth, tint
+            c = pow(pow(c, float3(2.2)) * exp2(u.a.x), float3(1 / 2.2));
+            c = (c - 0.5) * (u.a.y >= 0 ? 1 + u.a.y * 2 : 1 + u.a.y) + 0.5;
+            c *= float3(1 + 0.28 * u.a.z + 0.10 * u.a.w, 1 - 0.20 * u.a.w + 0.03 * u.a.z, 1 - 0.32 * u.a.z + 0.10 * u.a.w);
+            r = float4(saturate(c) * s.a, s.a);
+            break;
+        }
+        case 7: {                                          // hue, saturation, lightness
+            float h = u.a.x * M_PI_F / 180, co = cos(h), si = sin(h);
+            float3 k = float3(0.57735);
+            c = c * co + cross(k, c) * si + k * dot(k, c) * (1 - co);
+            c = mix(float3(brightness(c)), c, u.a.y);
+            c = u.a.z >= 0 ? mix(c, float3(1), u.a.z) : c * (1 + u.a.z);
+            r = float4(saturate(c) * s.a, s.a);
+            break;
+        }
+        case 8: {                                          // levels and curves
+            float3 q = saturate(c) * 255;
+            int3 lo = int3(floor(q)), hi = min(lo + 1, int3(255));
+            float3 f = q - float3(lo);
+            c = float3(mix(table[lo.r].r, table[hi.r].r, f.r), mix(table[lo.g].g, table[hi.g].g, f.g), mix(table[lo.b].b, table[hi.b].b, f.b));
+            r = float4(saturate(c) * s.a, s.a);
+            break;
+        }
+        case 9: {                                          // gradient map
+            float l = brightness(c);
+            float3 g = l < 0.5 ? mix(u.c0.rgb, u.c1.rgb, l * 2) : mix(u.c1.rgb, u.c2.rgb, l * 2 - 1);
+            r = float4(mix(c, g, u.a.x) * s.a, s.a);
+            break;
+        }
+        case 10: {                                         // film grain: strongest in the midtones
+            float2 q = p / u.a.y + seedShift(u.seed);
+            float g = valueNoise(q) + valueNoise(q * 1.9 + 31.7) - 1;
+            float l = brightness(c);
+            c += g * u.a.x * (0.25 + 1.1 * l * (1 - l) * 2);
+            r = float4(saturate(c) * s.a, s.a);
+            break;
+        }
+        case 11: {                                         // noise
+            float2 q = floor(p / u.a.y) + seedShift(u.seed);
+            float3 g = float3(hash21(q), hash21(q + 71.3), hash21(q + 139.1)) - 0.5;
+            c += mix(float3(g.r), g, u.a.z) * u.a.x * 1.4;
+            r = float4(saturate(c) * s.a, s.a);
+            break;
+        }
+        case 12: {                                         // vignette
+            float2 q = (p / size - 0.5) * 2;
+            float d = length(q) / 1.4142;
+            r.rgb *= 1 - u.a.x * smoothstep(u.a.y * 0.8, u.a.y * 0.8 + 0.65, d);
+            break;
+        }
+        case 13: {                                         // color fringing, growing toward the corners
+            float2 q = (p / size - 0.5) * 2 * u.a.x;
+            float4 x = look(t, (p + q) / size, held), y = look(t, (p - q) / size, held);
+            r = float4(x.r, s.g, y.b, max(s.a, max(x.a, y.a)));
+            break;
+        }
+        case 14: {                                         // wave
+            float2 along = float2(cos(u.a.z), sin(u.a.z)), across = float2(-along.y, along.x);
+            float k = dot(p, along) / u.a.y - u.time * u.a.w;
+            r = look(t, (p + across * sin(k * 2 * M_PI_F) * u.a.x) / size, held);
+            break;
+        }
+        case 15: {                                         // wobble, for lines that boil
+            float2 q = p / u.a.y + seedShift(u.seed);
+            float2 d = float2(valueNoise(q) + 0.5 * valueNoise(q * 2.3 + 11.1), valueNoise(q + 57.3) + 0.5 * valueNoise(q * 2.3 + 83.9)) / 0.75 - 1;
+            r = look(t, (p + d * u.a.x) / size, held);
+            break;
+        }
+        case 16: {                                         // remove a color
+            float away = distance(c, u.c0.rgb) / 1.7321;
+            r = s * smoothstep(u.a.x, u.a.x + max(u.a.y, 0.002), away);
+            break;
+        }
+        default: break;
+    }
+    out.write(r, at);
+}

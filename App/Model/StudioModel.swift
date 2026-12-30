@@ -78,6 +78,7 @@ enum MotionTarget: Hashable {
     case layer(UUID)
     case camera
     case rig(UUID)
+    case effect(EffectOwner, UUID)
 }
 
 struct Selection {
@@ -165,6 +166,7 @@ final class StudioModel {
         newDrawingLength = Settings.load("newDrawingLength") ?? 2
         scrubsSound = Settings.load("scrubsSound") ?? true
         savedRigs = Settings.load("savedRigs") ?? []
+        savedEffects = Settings.load("savedEffects") ?? []
         savedVectors = document.vectors
         refreshThumbnails(document.drawingIDs)
         loadSounds()
@@ -179,6 +181,15 @@ final class StudioModel {
     @ObservationIgnored var isTimelineBusy = false
     /// Set while a finger is scrubbing, so the timeline doesn't also scroll itself.
     @ObservationIgnored var isScrubbing = false
+
+    // MARK: Effect state
+
+    /// Turning this off speeds up drawing and shows the artwork as drawn. Exports always have effects.
+    var showsEffects = true { didSet { canvasChanged() } }
+    /// The effects panel works on the finished picture instead of the active layer.
+    var stylesPicture = false
+    var copiedEffects: [Effect] = []
+    var savedEffects: [SavedEffects] { didSet { Settings.save(savedEffects, "savedEffects") } }
 
     // MARK: Rig state
 
@@ -397,7 +408,7 @@ final class StudioModel {
         // Look at the page from inside the layer, so the fill lands where the lines appear.
         if !fillUsesAllLayers { seen.layers[0].motion = nil }
         let space = fillUsesAllLayers ? activeMatrix.inverted() : .identity
-        let px = renderer.pixels(seen, frame: currentFrame, background: fillUsesAllLayers, space: space, restingRig: restingRig)
+        let px = renderer.pixels(seen, frame: currentFrame, background: fillUsesAllLayers, space: space, restingRig: restingRig, effects: false)
         guard let area = FloodFill.mask(pixels: px, width: document.width, height: document.height, x: x, y: y, tolerance: fillTolerance, grow: 1) else { return }
         let mode: Paint.Mode = layer.alphaLock ? .paintInsideAlpha : .paint
         paint("Fill") { renderer.fill(mask: area.mask, bounds: area.bounds, drawing: $0, paint: Paint(color: color, opacity: 1, mode: mode)) }
@@ -687,6 +698,7 @@ final class StudioModel {
         switch target {
         case .camera: return document.camera?.motion ?? Motion()
         case .rig(let id): return document.rigIndex(id).map { document.rigs![$0].asMotion } ?? Motion()
+        case .effect(let owner, let id): return document.effects(of: owner).first { $0.id == id }?.asMotion ?? Motion()
         case .layer(let id): return document.index(of: id).flatMap { document.layers[$0].motion } ?? Motion()
         }
     }
@@ -695,7 +707,10 @@ final class StudioModel {
     var currentPose: Pose { motion(of: motionTarget).pose(at: Double(currentFrame)) }
 
     private func canMove(_ target: MotionTarget) -> Bool {
-        if case .layer(let id) = target, let i = document.index(of: id), document.layers[i].isLocked {
+        var layer: UUID?
+        if case .layer(let id) = target { layer = id }
+        if case .effect(.layer(let id), _) = target { layer = id }
+        if let layer, let i = document.index(of: layer), document.layers[i].isLocked {
             show("“\(document.layers[i].name)” is locked.")
             return false
         }
@@ -707,6 +722,13 @@ final class StudioModel {
         guard canMove(target) else { return }
         func apply(_ doc: inout AnimDocument) {
             switch target {
+            case .effect(let owner, let id):
+                var list = doc.effects(of: owner)
+                guard let i = list.firstIndex(where: { $0.id == id }) else { return }
+                var m = list[i].asMotion
+                change(&m)
+                list[i].retime(m)
+                doc.setEffects(list, of: owner)
             case .rig(let id):
                 guard let i = doc.rigIndex(id) else { return }
                 var m = doc.rigs![i].asMotion
@@ -786,6 +808,9 @@ final class StudioModel {
     func activate(_ target: MotionTarget) {
         switch target {
         case .camera: editsCamera = true
+        case .effect(let owner, _):
+            stylesPicture = owner == .picture
+            if case .layer(let id) = owner { activate(id) }
         case .rig(let id):
             editsCamera = false
             if activeRig?.id != id, let l = document.layers.last(where: { $0.rig == id }) { activate(l.id) }

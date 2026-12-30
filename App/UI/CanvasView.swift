@@ -185,8 +185,9 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         if model.compositeDirty || shown == nil {
             let page = model.renderer.composite(model.document, frame: model.currentFrame, activeLayer: model.activeLayerID,
                                                 onion: model.isPlaying || model.looksThroughCamera ? nil : model.onion,
-                                                restingRig: model.isPlaying || model.looksThroughCamera ? nil : model.restingRig)
-            shown = model.looksThroughCamera ? model.renderer.throughCamera(page, model.document, frame: model.currentFrame) : page
+                                                restingRig: model.isPlaying || model.looksThroughCamera ? nil : model.restingRig, effects: model.showsEffects)
+            let seen = model.looksThroughCamera ? model.renderer.throughCamera(page, model.document, frame: model.currentFrame) : page
+            shown = model.showsEffects ? model.renderer.finish(seen, model.document, frame: model.currentFrame) : seen
         }
         model.compositeDirty = false
         model.viewDirty = false

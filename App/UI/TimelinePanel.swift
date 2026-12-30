@@ -140,10 +140,11 @@ struct TimelineTracks: View {
         GeometryReader { space in
             let layers = Array(model.document.layers.reversed())
             let rigs = model.document.usedRigs
+            let effects = model.document.animatedEffects
             // Room past the end to drop drawings and scrub.
             let frames = model.document.frameCount + 48
             let width = max(space.size.width, Self.names + CGFloat(frames) * cell)
-            let height = max(space.size.height, Self.ruler + layers.reduce(0) { $0 + Self.height($1) } + (model.document.camera == nil ? 0 : Self.row) + CGFloat(rigs.count) * Self.row + CGFloat(model.document.audioTracks.count) * Self.row)
+            let height = max(space.size.height, Self.ruler + layers.reduce(0) { $0 + Self.height($1) } + (model.document.camera == nil ? 0 : Self.row) + CGFloat(rigs.count + effects.count) * Self.row + CGFloat(model.document.audioTracks.count) * Self.row)
             let first = max(0, Int(offset.x / cell) - 2)
             let visible = first...(first + Int(space.size.width / cell) + 4)
 
@@ -158,6 +159,9 @@ struct TimelineTracks: View {
                             ForEach(rigs) { rig in
                                 KeyRow(model: model, target: .rig(rig.id), motion: rig.asMotion, cell: cell, width: width - Self.names, height: Self.row)
                             }
+                            ForEach(effects, id: \.effect.id) { e in
+                                KeyRow(model: model, target: .effect(e.owner, e.effect.id), motion: e.effect.asMotion, cell: cell, width: width - Self.names, height: Self.row)
+                            }
                             // Sound sits on top, next to the mouth layer that follows it.
                             ForEach(model.document.audioTracks) { SoundRow(model: model, track: $0, cell: cell, visible: visible, width: width - Self.names) }
                             ForEach(layers) { TrackRow(model: model, layer: $0, cell: cell, visible: visible, width: width - Self.names) }
@@ -170,6 +174,7 @@ struct TimelineTracks: View {
                         VStack(spacing: 0) {
                             if model.document.camera != nil { cameraName }
                             ForEach(rigs) { rigName($0) }
+                            ForEach(effects, id: \.effect.id) { effectName($0.owner, $0.effect) }
                             ForEach(model.document.audioTracks) { soundName($0) }
                             ForEach(layers) { name($0) }
                         }
@@ -192,6 +197,25 @@ struct TimelineTracks: View {
             }
         }
         .clipped()
+    }
+
+    private func effectName(_ owner: EffectOwner, _ effect: Effect) -> some View {
+        var place = "Whole picture"
+        if case .layer(let id) = owner, let i = model.document.index(of: id) { place = model.document.layers[i].name }
+        return HStack(spacing: 7) {
+            Image(systemName: effect.kind.symbol).font(.footnote).foregroundStyle(Theme.accent).frame(width: 18)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(effect.kind.title).font(.footnote).lineLimit(1)
+                Text(place).font(.caption2).foregroundStyle(Theme.dim).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 10).padding(.trailing, 4)
+        .frame(width: Self.names, height: Self.row)
+        .overlay(alignment: .bottom) { Theme.line.frame(height: 1) }
+        .contentShape(Rectangle())
+        .onTapGesture { model.activate(.effect(owner, effect.id)) }
+        .contextMenu { Button("Delete All Effect Keys", systemImage: "trash", role: .destructive) { model.deleteAllKeys(of: .effect(owner, effect.id)) } }
     }
 
     private func rigName(_ rig: Rig) -> some View {

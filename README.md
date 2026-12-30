@@ -2,9 +2,9 @@
 
 A native 2D animation studio for iPad (iPadOS 17 or later), written in Swift, SwiftUI and Metal.
 
-## What works in this version (0.5)
+## What works in this version (0.6)
 
-This covers phases 1 to 3 of the plan, phase 4 apart from the items listed below, phase 5, and phase 6 apart from multiple cameras and scene transitions. Everything on screen is meant to do something; there are no placeholder buttons.
+This covers phases 1 to 3 of the plan, phase 4 apart from the items listed below, phases 5 and 7, and phase 6 apart from multiple cameras and scene transitions. Everything on screen is meant to do something; there are no placeholder buttons.
 
 - **Drawing:** ten brushes and an eraser with pressure, tilt, grain, wet edges, scatter and stabilization; editable and duplicable brushes; fill, eyedropper, line, rectangle, ellipse; lasso with move, scale, rotate and flip; symmetry and grid.
 - **Layers:** opacity, 12 blend modes, clipping, alpha lock, locking, color labels.
@@ -15,13 +15,14 @@ This covers phases 1 to 3 of the plan, phase 4 apart from the items listed below
 - **Lip-sync:** mouth shapes suggested from the sound alone or from typed dialogue, a starter mouth for each shape that can be redrawn once and changes everywhere, and hand editing on the timeline.
 - **Motion:** keyframes for position, size, rotation and opacity on every layer; easing presets including bounce, elastic, anticipate and overshoot; an editable timing curve; a graph editor; curved motion paths shown on the canvas; a movable pivot. You can keep drawing on a layer while it moves.
 - **Camera:** pan, zoom, turn and handheld shake over a canvas larger than the finished picture.
+- **Effects:** 18 stackable effects for layers and the whole picture, including blur, motion blur that follows movement, glow, bloom, shadows, outlines, color correction, levels, curves, gradient maps, grain, distortion and color removal. All are non-destructive and can be animated, copied and saved as looks.
 - **Onion skin:** separate counts, tints and on/off for previous and next drawings.
 - **Projects:** gallery, autosave, a backup manifest for interrupted saves, undo limited by memory.
 - **Export:** MP4, MOV with transparency, GIF, animated PNG, PNG sequence, single PNG.
 
 ## Not built yet
 
-Tracing painted art into vectors, automatic in-betweens for painted drawings, motion blur, multiple cameras, scene transitions, sound at other playback speeds, effects, AI tools, storyboards, multiple scenes, layer masks, smudge and blur, perspective guides, custom brush tip images, JPEG export, version history.
+Tracing painted art into vectors, automatic in-betweens for painted drawings, multiple cameras, scene transitions, sound at other playback speeds, AI tools, storyboards, multiple scenes, layer masks, smudge and blur, perspective guides, custom brush tip images, JPEG export, version history.
 
 ## Layout
 

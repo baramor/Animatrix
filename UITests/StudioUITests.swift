@@ -149,6 +149,34 @@ final class StudioUITests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
+    func testEffects() {
+        app.buttons["Close Layers"].tap()
+        app.buttons["Effects"].firstMatch.tap()
+        app.buttons["Add Effect"].firstMatch.tap()
+        app.buttons["Drop Shadow"].tap()
+        app.buttons["Add Effect"].firstMatch.tap()
+        app.buttons["Glow"].tap()
+        XCTAssertTrue(app.sliders["Strength"].firstMatch.waitForExistence(timeout: 5), "a new effect opens its settings")
+        app.sliders["Strength"].firstMatch.adjust(toNormalizedSliderPosition: 0.8)
+        shot("effect_layer")
+        app.buttons["Animate"].firstMatch.tap()
+        app.buttons["Forward one frame"].tap()
+        app.sliders["Strength"].firstMatch.adjust(toNormalizedSliderPosition: 0.1)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Key at frame'")).firstMatch.waitForExistence(timeout: 5), "keys show on the timeline")
+        app.buttons["Whole Picture"].firstMatch.tap()
+        app.buttons["Looks"].firstMatch.tap()
+        app.buttons["Old Film"].tap()
+        XCTAssertTrue(app.buttons["Film Grain"].waitForExistence(timeout: 5), "a look adds its effects")
+        shot("effect_picture")
+        app.buttons["Add Effect"].firstMatch.tap()
+        app.buttons["Curves"].tap()
+        shot("effect_curves")
+        app.buttons["Play"].tap()
+        sleep(1)
+        app.buttons["Stop"].tap()
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
     /// Hold to delete, and scrub by swiping anywhere on the tracks.
     func testTimelineTouchSound() {
         let playhead = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Playhead, frame'")).firstMatch

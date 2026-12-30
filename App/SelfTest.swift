@@ -261,6 +261,80 @@ enum SelfTest {
                 m.tool = .pose
             }
 
+            // Effects, measured on a plain red square from (200, 150) to (300, 250) on its own film.
+            var plain = AnimDocument.new(name: "Effects", width: 600, height: 400, fps: 12)
+            try store.save(plain, changed: [:], codecTag: 1)
+            let e = try StudioModel(loaded: store.load(plain.id, codecTag: 1), store: store)
+            plain = e.document
+            var mask = [UInt8](repeating: 0, count: 600 * 400)
+            for y in 150..<250 { for x in 200..<300 { mask[y * 600 + x] = 255 } }
+            e.paint("Square") { e.renderer.fill(mask: mask, bounds: CGRect(x: 200, y: 150, width: 100, height: 100), drawing: $0, paint: Paint(color: RGBA(r: 1, g: 0, b: 0), opacity: 1, mode: .paint)) }
+            func look(_ list: [Effect], picture: Bool = false, frame: Int = 0, background: Bool = true) -> (Int, Int) -> [Int] {
+                var d = e.document
+                d.setEffects(list, of: picture ? .picture : .layer(d.layers[0].id))
+                let all = e.renderer.pixels(d, frame: frame, background: background)
+                return { x, y in (0..<4).map { Int(all[(y * 600 + x) * 4 + $0]) } }
+            }
+            func close(_ a: [Int], _ b: [Int], _ slack: Int = 6) -> Bool { zip(a, b).allSatisfy { abs($0 - $1) <= slack } }
+            let base = look([])
+            check("effects: none changes nothing", base(250, 200) == [255, 0, 0, 255] && base(190, 200) == [255, 255, 255, 255])
+            var at = look([Effect(.blur, ["size": 20])])
+            check("effects: blur softens the edge", abs(at(200, 200)[1] - 128) < 14 && at(250, 200)[1] < 6 && at(192, 200)[1] < 250 && at(150, 200)[1] == 255, "\(at(200, 200)) \(at(250, 200))")
+            for size in [3.0, 9, 30, 70, 140] {
+                at = look([Effect(.blur, ["size": size])])
+                let edge = [at(200, 200)[1], at(299, 200)[1], at(250, 150)[1], at(250, 249)[1]]
+                check("effects: blur of \(Int(size)) stays centred", (edge.max()! - edge.min()!) < 16, "\(edge)")
+            }
+            at = look([Effect(.motionBlur, ["length": 40, "angle": 0])])
+            check("effects: motion blur is one-way", at(190, 200)[1] < 215 && at(250, 140)[1] == 255, "\(at(190, 200))")
+            at = look([Effect(.shadow, ["distance": 40, "angle": 90, "size": 0, "opacity": 0.5], colors: [.black])])
+            check("effects: shadow falls below", close(at(250, 270), [128, 128, 128, 255]) && at(250, 200) == [255, 0, 0, 255] && at(250, 130)[0] == 255, "\(at(250, 270))")
+            at = look([Effect(.outline, ["width": 10], colors: [RGBA(r: 0, g: 0, b: 1)])])
+            check("effects: outline is even and round", close(at(193, 200), [0, 0, 255, 255]) && close(at(250, 143), [0, 0, 255, 255]) && at(187, 200)[0] == 255 && at(191, 141)[0] > 200 && at(250, 200) == [255, 0, 0, 255], "\(at(193, 200)) \(at(191, 141))")
+            at = look([Effect(.glow, ["size": 40, "strength": 1.5], colors: [RGBA(r: 0, g: 1, b: 0)])], background: false)
+            check("effects: glow spreads outward", at(190, 200)[1] > 60 && at(190, 200)[3] > 60 && at(20, 20)[3] == 0, "\(at(190, 200))")
+            at = look([Effect(.hue, ["hue": 120])])
+            check("effects: hue turns red to green", at(250, 200)[1] > 200 && at(250, 200)[0] < 60, "\(at(250, 200))")
+            at = look([Effect(.hue, ["saturation": 0])])
+            check("effects: no saturation is gray", close(at(250, 200), [76, 76, 76, 255]), "\(at(250, 200))")
+            at = look([Effect(.levels, ["outBlack": 0.4])])
+            check("effects: levels", close(at(250, 200), [255, 102, 102, 255]), "\(at(250, 200))")
+            at = look([Effect(.curves, ["g0": 0.5])])
+            check("effects: curves work on one color", close(at(250, 200), [255, 128, 0, 255]), "\(at(250, 200))")
+            at = look([Effect(.color, ["exposure": -1])])
+            check("effects: exposure", close(at(250, 200), [186, 0, 0, 255]), "\(at(250, 200))")
+            at = look([Effect(.gradientMap, colors: [.black, RGBA(r: 0, g: 0, b: 1), .white])], picture: true)
+            check("effects: gradient map on the whole picture", close(at(20, 20), [255, 255, 255, 255]) && close(at(250, 200), [0, 0, 152, 255]), "\(at(250, 200))")
+            at = look([Effect(.removeColor, ["tolerance": 0.2], colors: [RGBA(r: 1, g: 0, b: 0)])])
+            check("effects: remove a color", at(250, 200) == [255, 255, 255, 255])
+            at = look([Effect(.vignette, ["amount": 1, "size": 0.3])], picture: true)
+            check("effects: vignette darkens corners", at(3, 3)[0] < 60 && at(300, 200)[0] > 240, "\(at(3, 3))")
+            at = look([Effect(.bloom, ["strength": 1, "size": 40, "threshold": 0.5])])
+            check("effects: bloom", at(195, 200)[1] < 254 && at(250, 200)[0] == 255, "\(at(195, 200))")
+            at = look([Effect(.aberration, ["amount": 30])])
+            check("effects: color fringing", at(250, 200)[0] == 255 && base(199, 200) != at(199, 200), "\(at(199, 200))")
+            for kind in [Effect.Kind.grain, .noise, .wave, .wobble] {
+                let v = kind == .grain || kind == .noise ? ["amount": 0.8] : ["amount": 20.0]
+                let one = look([Effect(kind, v)], frame: 0), same = look([Effect(kind, v)], frame: 0), two = look([Effect(kind, v)], frame: 1 + (kind == .wobble ? 3 : 0))
+                let spots = stride(from: 180, to: 320, by: 3).flatMap { x in stride(from: 130, to: 270, by: 7).map { (x, $0) } }
+                check("effects: \(kind.title) changes over time and repeats exactly", spots.allSatisfy { one($0.0, $0.1) == same($0.0, $0.1) } && spots.contains { one($0.0, $0.1) != two($0.0, $0.1) } || e.document.frameCount < 2,
+                      "\(spots.filter { one($0.0, $0.1) != base($0.0, $0.1) }.count) of \(spots.count) moved")
+            }
+            // Effects must follow a layer that moves, and leave the artwork alone.
+            let artwork = e.renderer.tiles
+            e.addEffect(.outline)
+            e.go(to: 0)
+            e.toggleKey()
+            e.go(to: 1)
+            e.setPose { $0.x += 100 }
+            e.endLiveEdit("Move")
+            let moved = e.renderer.pixels(e.document, frame: 1)
+            check("effects: move with their layer", moved[(200 * 600 + 397) * 4] == 255 && moved[(200 * 600 + 403) * 4] < 60, "\(moved[(200 * 600 + 403) * 4])")
+            check("effects: leave the artwork alone", e.renderer.tiles == artwork)
+            for l in EffectLooks.picture { check("look: \(l.name)", look(l.effects, picture: true)(300, 200)[3] == 255) }
+            for l in EffectLooks.layer { check("look: \(l.name)", look(l.effects)(250, 200)[3] == 255) }
+            e.soundPlayer.shutDown()
+
             // Sound: two seconds of voice, resampled on the way in.
             await m.importSound(try voice(), name: "Voice", at: 0)
             check("sound imports", abs((m.selectedClip?.duration ?? 0) - 2) < 0.01 && m.document.frameCount == 24, "\(m.selectedClip?.duration ?? 0) s, \(m.document.frameCount) frames")

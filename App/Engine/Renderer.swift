@@ -84,6 +84,8 @@ final class Renderer {
     private let meshPipeline: MTLRenderPipelineState
     private var picture: MTLTexture?
     private let compositePipeline: MTLComputePipelineState
+    private let effectPipelines: EffectPipelines
+    private let pool: TexturePool
     private let liftPipeline: MTLComputePipelineState
 
     private struct Cached { var texture: MTLTexture; var used: Int }
@@ -155,6 +157,8 @@ final class Renderer {
                 $0.destinationAlphaBlendFactor = .one
             },
         ]
+        effectPipelines = try EffectPipelines(device, function)
+        pool = TexturePool(device)
         compositePipeline = try device.makeComputePipelineState(function: function("compositeLayer"))
         liftPipeline = try device.makeComputePipelineState(function: function("liftSelection"))
 
@@ -208,6 +212,8 @@ final class Renderer {
         for (id, _) in cache.sorted(by: { $0.value.used < $1.value.used }).prefix(cache.count * 3 / 4) { cache[id] = nil }
         dropOldVectors(keeping: 2)
         bent.removeAll()
+        styled.removeAll()
+        pool.empty()
     }
 
     /// nil when nothing has been drawn.
@@ -453,7 +459,7 @@ final class Renderer {
     /// `space` shifts the whole page, which lets the fill tool look at it from inside a moved layer.
     @discardableResult
     func composite(_ doc: AnimDocument, frame: Int, activeLayer: UUID? = nil, onion: OnionSettings? = nil,
-                   background: Bool = true, space: CGAffineTransform = .identity, restingRig: UUID? = nil, wait: Bool = false) -> MTLTexture {
+                   background: Bool = true, space: CGAffineTransform = .identity, restingRig: UUID? = nil, effects: Bool = true, wait: Bool = false) -> MTLTexture {
         self.restingRig = restingRig
         var target = ping, spare = pong
         run(wait: wait) { commands in
@@ -500,9 +506,14 @@ final class Renderer {
                     u.clipOrigin = d.origin
                 }
                 if let source {
-                    u.axes = source.axes
-                    u.origin = source.origin
-                    blend(source.texture, clip: clip, u)
+                    if effects, let t = styledTexture(doc, layer, frame, source.texture, source.axes, source.origin, commands) {
+                        // Effects work on the page, so the layer is already in place.
+                        blend(t, clip: clip, u)
+                    } else {
+                        u.axes = source.axes
+                        u.origin = source.origin
+                        blend(source.texture, clip: clip, u)
+                    }
                 }
                 if let sketch {
                     u.axes = SIMD4(1, 0, 0, 1)
@@ -552,6 +563,61 @@ final class Renderer {
         let side = CGFloat(TileGrid.side)
         let area = map.keys.reduce(CGRect.null) { $0.union(CGRect(x: CGFloat($1.x) * side, y: CGFloat($1.y) * side, width: side, height: side)) }
         return paintBounds(of: t, near: area)
+    }
+
+    // MARK: Effects
+
+    /// Everything a layer's finished look depends on.
+    private struct StyleKey: Equatable {
+        var axes: SIMD4<Float>, origin: SIMD4<Float>
+        var looks: [Effect.Resolved]
+        var travel: SIMD2<Double>
+        /// Only set when the look changes by itself from frame to frame.
+        var frame: Int?
+        var revision: Int
+    }
+    /// Holding on to `source` keeps its address from being reused by a different picture.
+    private struct Styled { var key: StyleKey; var source: MTLTexture; var texture: MTLTexture }
+    private var styled: [UUID: Styled] = [:]
+    private var finished: MTLTexture?
+
+    private func styledTexture(_ doc: AnimDocument, _ layer: AnimLayer, _ frame: Int, _ source: MTLTexture, _ axes: SIMD4<Float>, _ origin: SIMD4<Float>,
+                               _ commands: MTLCommandBuffer) -> MTLTexture? {
+        let looks = (layer.effects ?? []).filter(\.isOn).map { $0.at(Double(frame)) }.filter { !$0.doesNothing }
+        guard !looks.isEmpty else {
+            if let old = styled.removeValue(forKey: layer.id) { pool.give(old.texture) }
+            return nil
+        }
+        let moved = looks.contains { $0.kind == .motionBlur } ? doc.travel(layer, at: Double(frame)) : (x: 0, y: 0)
+        let moves = looks.contains { [.grain, .noise, .wave, .wobble].contains($0.kind) }
+        let key = StyleKey(axes: axes, origin: origin, looks: looks, travel: SIMD2(moved.x, moved.y), frame: moves ? frame : nil, revision: revision)
+        let isLive = layer.id == liveLayer
+        if !isLive, let s = styled[layer.id], s.key == key, s.source === source { return s.texture }
+
+        guard let placed = pool.take(width, height) else { return nil }
+        var u = LayerUniforms(axes: axes, origin: origin)
+        compute(commands, effectPipelines.place, [source, placed]) { $0.setBytes(&u, length: MemoryLayout<LayerUniforms>.stride, index: 0) }
+        let runner = EffectRunner(commands: commands, pool: pool, pipelines: effectPipelines, travel: key.travel, frame: frame, fps: doc.fps, isPicture: false)
+        let result = runner.run(looks, on: placed)
+        if result != nil { pool.give(placed) }
+        let t = result ?? placed
+        if let old = styled[layer.id] { pool.give(old.texture) }
+        // A drawing in progress changes under the same key, so it must not be kept as an answer.
+        styled[layer.id] = Styled(key: isLive ? StyleKey(axes: axes, origin: origin, looks: [], travel: .zero, frame: nil, revision: -1) : key, source: source, texture: t)
+        return t
+    }
+
+    /// Adds whole-picture effects. Comes last, after the camera.
+    func finish(_ t: MTLTexture, _ doc: AnimDocument, frame: Int, wait: Bool = false) -> MTLTexture {
+        let looks = (doc.pictureEffects ?? []).filter { $0.isOn && !$0.kind.isForLayersOnly }.map { $0.at(Double(frame)) }.filter { !$0.doesNothing }
+        guard !looks.isEmpty else { return t }
+        if let finished { pool.give(finished) }
+        finished = nil
+        let moved = doc.cameraTravel(at: Double(frame))
+        run(wait: wait) { commands in
+            finished = EffectRunner(commands: commands, pool: pool, pipelines: effectPipelines, travel: SIMD2(moved.x, moved.y), frame: frame, fps: doc.fps, isPicture: true).run(looks, on: t)
+        }
+        return finished ?? t
     }
 
     /// Frames to ghost: neighboring drawings, or neighboring poses on a layer that is posed.
@@ -753,8 +819,9 @@ final class Renderer {
     }
 
     /// All pixels of a finished composite, RGBA with premultiplied alpha.
-    func pixels(_ doc: AnimDocument, frame: Int, background: Bool = true, space: CGAffineTransform = .identity, restingRig: UUID? = nil) -> [UInt8] {
-        read(composite(doc, frame: frame, background: background, space: space, restingRig: restingRig, wait: true))
+    func pixels(_ doc: AnimDocument, frame: Int, background: Bool = true, space: CGAffineTransform = .identity, restingRig: UUID? = nil, effects: Bool = true) -> [UInt8] {
+        let page = composite(doc, frame: frame, background: background, space: space, restingRig: restingRig, effects: effects, wait: true)
+        return read(effects ? finish(page, doc, frame: frame, wait: true) : page)
     }
 
     private func read(_ t: MTLTexture) -> [UInt8] {
@@ -765,7 +832,8 @@ final class Renderer {
 
     /// The finished picture at `frame`, through the camera if there is one.
     func image(_ doc: AnimDocument, frame: Int, background: Bool = true) -> CGImage? {
-        let t = throughCamera(composite(doc, frame: frame, background: background, wait: true), doc, frame: frame, wait: true)
+        let page = throughCamera(composite(doc, frame: frame, background: background, wait: true), doc, frame: frame, wait: true)
+        let t = finish(page, doc, frame: frame, wait: true)
         return PixelImage.make(Data(read(t)), width: t.width, height: t.height)
     }
 

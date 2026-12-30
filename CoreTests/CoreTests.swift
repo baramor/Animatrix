@@ -529,6 +529,67 @@ final class RigTests: XCTestCase {
     }
 }
 
+final class EffectTests: XCTestCase {
+    func testEverySettingIsUsable() {
+        for k in Effect.Kind.allCases {
+            XCTAssertFalse(k.settings.isEmpty); XCTAssertEqual(Set(k.settings.map(\.id)).count, k.settings.count, k.title)
+            for s in k.settings { XCTAssertTrue(s.range.contains(s.start), "\(k.title) \(s.id)"); XCTAssertFalse(s.text(s.start).isEmpty) }
+            XCTAssertEqual(k.colorTitles.count, k.startColors.count)
+            XCTAssertEqual(Effect.Kind.groups.filter { $0.kinds.contains(k) }.count, 1, k.title)
+        }
+        for look in EffectLooks.picture + EffectLooks.layer { for e in look.effects {
+            for (id, v) in e.values { XCTAssertTrue(e.kind.setting(id)?.range.contains(v) ?? false, "\(look.name) \(e.kind) \(id)") }
+            XCTAssertFalse(e.at(0).doesNothing, "\(look.name) \(e.kind)")
+        } }
+        for look in EffectLooks.picture { XCTAssertFalse(look.effects.contains { $0.kind.isForLayersOnly }) }
+    }
+    func testKeysBlendAndEdit() {
+        var e = Effect(.glow, ["size": 10, "strength": 0])
+        XCTAssertTrue(e.at(0).doesNothing)
+        e.set(at: 5) { v, _ in v["size"] = 20 }
+        XCTAssertTrue(e.keys.isEmpty); XCTAssertEqual(e.values["size"], 20)
+        e.toggleKey(at: 0)
+        e.set(at: 10) { v, c in v["strength"] = 2; c[0] = .black }
+        XCTAssertEqual(e.keys.map(\.frame), [0, 10])
+        XCTAssertEqual(e.at(5)["strength"], 1, accuracy: 1e-6); XCTAssertEqual(e.at(5).color(0).r, 0.5, accuracy: 1e-6)
+        XCTAssertEqual(e.at(99)["strength"], 2); XCTAssertEqual(e.at(-3)["strength"], 0)
+        e.keys[0].ease = .overshoot
+        for f in 0...10 { XCTAssertTrue((0...3).contains(e.at(Double(f))["strength"])) }
+        e.toggleKey(at: 0); e.toggleKey(at: 10)
+        XCTAssertTrue(e.keys.isEmpty); XCTAssertEqual(e.values["strength"], 2)
+    }
+    func testCurvesAndLevels() {
+        XCTAssertTrue(Effect(.curves).at(0).doesNothing); XCTAssertTrue(Effect(.levels).at(0).doesNothing)
+        XCTAssertFalse(Effect(.curves, ["r2": 0.8]).at(0).doesNothing)
+        let t = Effect(.levels, ["black": 0.25, "white": 0.75]).at(0).curveTable()
+        XCTAssertEqual(t[0], 0); XCTAssertEqual(t[127 * 4], 0.5, accuracy: 0.01); XCTAssertEqual(t[255 * 4], 1)
+        let c = Effect.Curve([0, 0.1, 0.1, 0.9, 1])
+        var last = -1.0
+        for i in 0...200 { let v = c.value(Double(i) / 200); XCTAssertGreaterThanOrEqual(v, last - 1e-9); last = v }
+        XCTAssertEqual(c.value(0.75), 0.9, accuracy: 1e-9)
+    }
+    func testDocumentKeepsEffects() throws {
+        var doc = AnimDocument.new(name: "e", width: 100, height: 100, fps: 24)
+        let owner = EffectOwner.layer(doc.layers[0].id)
+        var e = Effect(.shadow); e.toggleKey(at: 30)
+        doc.setEffects([e, Effect(.blur)], of: owner); doc.setEffects([Effect(.grain)], of: .picture)
+        XCTAssertEqual(doc.frameCount, 31); XCTAssertEqual(doc.animatedEffects.count, 1)
+        let back = try JSONDecoder().decode(AnimDocument.self, from: JSONEncoder().encode(doc))
+        XCTAssertEqual(back.effects(of: owner), doc.effects(of: owner)); XCTAssertEqual(back.pictureEffects, doc.pictureEffects)
+        XCTAssertNotEqual(doc.effects(of: owner).copied.map(\.id), doc.effects(of: owner).map(\.id))
+        doc.setEffects([], of: owner); XCTAssertNil(doc.layers[0].effects)
+    }
+    func testTravel() {
+        var doc = AnimDocument.new(name: "e", width: 100, height: 100, fps: 24)
+        var m = Motion(), p = Pose()
+        m.set(p, at: 0); p.x = 100; m.set(p, at: 10); m.keys[0].ease = .linear
+        doc.layers[0].motion = m
+        XCTAssertEqual(doc.travel(doc.layers[0], at: 5).x, 10, accuracy: 1e-6); XCTAssertEqual(doc.travel(doc.layers[0], at: 20).x, 0)
+        var c = Camera(width: 50, height: 50); c.motion = m; doc.camera = c
+        XCTAssertEqual(doc.cameraTravel(at: 5).x, -10, accuracy: 1e-6)
+    }
+}
+
 final class StorageTests: XCTestCase {
     var root: URL!
     override func setUp() { root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString) }

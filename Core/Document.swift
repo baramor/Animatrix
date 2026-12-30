@@ -109,6 +109,7 @@ struct AnimLayer: Codable, Hashable, Identifiable {
     var rig: UUID?
     var rigBones: [UUID]?
     var weights: [WeightDab]?
+    var effects: [Effect]?
 
     enum Kind: String, Codable { case vector }
     var isVector: Bool { kind == .vector }
@@ -135,6 +136,8 @@ struct AnimDocument: Codable, Hashable, Identifiable {
     var camera: Camera?
     var audio: [AudioTrack]?
     var rigs: [Rig]?
+    /// Applied to the finished picture, after the camera.
+    var pictureEffects: [Effect]?
     /// When true the film is only as long as its drawings, however long the sound is.
     var ignoresAudioLength: Bool?
     var created = Date()
@@ -143,7 +146,7 @@ struct AnimDocument: Codable, Hashable, Identifiable {
     var vectors: [UUID: VectorArt] = [:]
 
     enum CodingKeys: String, CodingKey {
-        case formatVersion, id, name, width, height, fps, background, transparentBackground, layers, playbackRange, camera, audio, rigs, ignoresAudioLength, created, modified
+        case formatVersion, id, name, width, height, fps, background, transparentBackground, layers, playbackRange, camera, audio, rigs, pictureEffects, ignoresAudioLength, created, modified
     }
 
     static let frameRates = [12, 15, 24, 25, 30, 48, 60]
@@ -157,7 +160,7 @@ struct AnimDocument: Codable, Hashable, Identifiable {
     /// Long enough for the last drawing and the last key.
     var frameCount: Int {
         let drawings = layers.map { $0.exposures.last?.end ?? 0 }.max() ?? 0
-        let keys = ((layers.map(\.motion) + [camera?.motion]).compactMap { $0?.keys.last?.frame } + usedRigs.compactMap { $0.keys.last?.frame }).max() ?? 0
+        let keys = ((layers.map(\.motion) + [camera?.motion]).compactMap { $0?.keys.last?.frame } + usedRigs.compactMap { $0.keys.last?.frame } + animatedEffects.compactMap { $0.effect.keys.last?.frame }).max() ?? 0
         let sound = ignoresAudioLength == true ? 0 : audioTracks.flatMap(\.clips).map { $0.end(fps) }.max() ?? 0
         return max(1, drawings, keys + 1, sound)
     }
