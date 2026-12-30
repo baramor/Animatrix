@@ -420,6 +420,25 @@ final class RigTests: XCTestCase {
             XCTAssertTrue((-1e-6...120.001).contains(pose[low].rotation), "\(pose[low].rotation)")
         }
     }
+    func testDraggingALimbNeverWindsItUp() {
+        let r = RigLibrary.person(in: CGRect(x: 0, y: 0, width: 520, height: 840)), hand = r.bone(role: "hand.R")!
+        var rng = SplitMix64(state: 9)
+        for _ in 0..<200 {
+            let to = (hand.tipX + rng.signed() * 250, hand.tipY + rng.signed() * 350)
+            let p = r.reach(hand.id, x: to.0, y: to.1, from: RigPose())
+            for b in r.limb(hand.id) { XCTAssertLessThanOrEqual(abs(p[b].rotation), 180.001) }
+            var q = RigPose(), at = (hand.tipX, hand.tipY)
+            // The same trip in small steps, as a finger makes it.
+            for i in 1...20 {
+                let t = Double(i) / 20, was = q
+                at = (hand.tipX + (to.0 - hand.tipX) * t, hand.tipY + (to.1 - hand.tipY) * t)
+                q = r.reach(hand.id, x: at.0, y: at.1, from: q)
+                for b in r.limb(hand.id) { XCTAssertLessThanOrEqual(abs(q[b].rotation - was[b].rotation), 180.001) }
+            }
+            let e = r.tip(hand.id, r.transforms(q)), f = r.tip(hand.id, r.transforms(p))
+            if hypot(f.x - to.0, f.y - to.1) < 1 { XCTAssertLessThan(hypot(e.x - to.0, e.y - to.1), 2) }
+        }
+    }
     func testPinsHoldWhileBodyMovesAndBetweenKeys() {
         var r = arm(); let low = id(r, "low"), body = id(r, "body")
         var a = r.reach(low, x: 120, y: 60, from: RigPose()); a.pins = [low]

@@ -237,6 +237,13 @@ struct Rig: Codable, Hashable, Identifiable {
                 t = transforms(pose)
             }
         }
+        // Solving can wind a joint right round. Unwind it, or it would spin between poses.
+        for b in chain {
+            var p = pose[b]
+            let old = start[b].rotation
+            p.rotation -= ((p.rotation - old) / 360).rounded() * 360
+            if let bone = bone(b), bone.limit(p.rotation) == p.rotation || bone.minAngle == nil { pose[b] = p }
+        }
         return pose
     }
 
