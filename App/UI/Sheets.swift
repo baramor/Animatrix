@@ -55,17 +55,18 @@ struct ExportView: View {
             Form {
                 Section {
                     Picker("Format", selection: $options.format) { ForEach(ExportOptions.Format.allCases) { Text($0.title).tag($0) } }
-                    Picker("Size", selection: $options.scale) {
+                    if options.format != .svg { Picker("Size", selection: $options.scale) {
                         ForEach(scales, id: \.self) { s in
                             Text(verbatim: "\(Int(Double(model.document.outputWidth) * s)) × \(Int(Double(model.document.outputHeight) * s))").tag(s)
                         }
                     }
+                    }
                     if options.format.allowsTransparency { Toggle("Transparent background", isOn: $options.transparent) }
-                    if options.format != .still && options.format != .sequence {
+                    if !options.format.isOneFrame && options.format != .sequence {
                         Stepper("Play through \(options.repeats)×", value: $options.repeats, in: 1...20)
                     }
                 } footer: {
-                    if options.format != .still {
+                    if !options.format.isOneFrame {
                         let r = model.document.activeRange
                         Text("Frames \(r.first + 1) to \(r.last + 1) at \(model.document.fps) fps.")
                     }

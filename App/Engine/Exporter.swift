@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 struct ExportOptions {
     enum Format: String, CaseIterable, Identifiable {
-        case mp4, mov, gif, apng, sequence, still
+        case mp4, mov, gif, apng, sequence, still, svg
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -14,10 +14,12 @@ struct ExportOptions {
             case .apng: return "Animated PNG"
             case .sequence: return "PNG sequence"
             case .still: return "PNG of this frame"
+            case .svg: return "SVG of this frame, vector layers only"
             }
         }
         /// MP4 has no alpha channel; the MOV option exists for it.
         var allowsTransparency: Bool { self != .mp4 }
+        var isOneFrame: Bool { self == .still || self == .svg }
     }
     var format: Format = .mp4
     var scale = 1.0
@@ -53,7 +55,7 @@ struct Exporter {
     func run(progress: @escaping (Double) -> Void) async throws -> URL {
         let range = document.activeRange
         var frames = Array(range.first...range.last)
-        if options.format == .still { frames = [currentFrame] }
+        if options.format.isOneFrame { frames = [currentFrame] }
         else if options.repeats > 1 { frames = Array(repeating: frames, count: options.repeats).flatMap { $0 } }
 
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Export-\(UUID().uuidString)", isDirectory: true)
@@ -70,6 +72,10 @@ struct Exporter {
             case .still:
                 let url = base.appendingPathExtension("png")
                 try writePNG(try image(frames[0]), url)
+                return url
+            case .svg:
+                let url = base.appendingPathExtension("svg")
+                try SVG.export(document, frame: currentFrame, background: !isTransparent).write(to: url, atomically: true, encoding: .utf8)
                 return url
             case .sequence:
                 try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)

@@ -62,6 +62,45 @@ final class StudioUITests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
+    func testVectorShapes() {
+        app.buttons["Add layer"].firstMatch.tap()
+        app.buttons["Vector Layer"].tap()
+        app.buttons["Close Layers"].tap()
+        app.buttons["Brushes"].tap()
+        app.buttons["Ink Pen"].tap()
+        app.buttons["Close Brushes"].tap()
+        // A drawn stroke, an ellipse, and a pen path.
+        at(0.25, 0.2).press(forDuration: 0.05, thenDragTo: at(0.45, 0.35))
+        app.buttons["Ellipse"].tap()
+        at(0.5, 0.2).press(forDuration: 0.05, thenDragTo: at(0.62, 0.38))
+        app.buttons["Fill"].tap()
+        at(0.56, 0.29).tap()
+        app.buttons["Pen"].tap()
+        for (x, y) in [(0.3, 0.6), (0.4, 0.45), (0.5, 0.6)] { at(x, y).tap() }
+        shot("pen")
+        app.buttons["Close path"].tap()
+        app.buttons["Edit points"].tap()
+        at(0.56, 0.29).tap()
+        XCTAssertTrue(app.buttons["Delete shape"].waitForExistence(timeout: 5), "tapping a filled shape picks it")
+        at(0.62, 0.29).press(forDuration: 0.05, thenDragTo: at(0.7, 0.24))
+        XCTAssertTrue(app.buttons["Delete point"].waitForExistence(timeout: 5), "dragging a point picks it")
+        app.buttons["Shape"].tap()
+        app.buttons["Gradient"].tap()
+        shot("points")
+        app.buttons["Done"].tap()
+        // Copy the drawing, move a shape, and morph.
+        for _ in 0..<4 { app.buttons["Hold one frame longer"].tap() }
+        app.buttons["Duplicate drawing"].tap()
+        at(0.6, 0.29).press(forDuration: 0.05, thenDragTo: at(0.6, 0.5))
+        app.buttons["Previous drawing"].tap()
+        app.switches["Morph into next drawing"].firstMatch.switches.firstMatch.tap()
+        for _ in 0..<3 { app.buttons["Forward one frame"].tap() }
+        shot("morph")
+        app.buttons["Play"].tap()
+        app.buttons["Stop"].tap()
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
     func testDrawWithTouches() {
         app.buttons["Brushes"].tap()
         app.buttons["Ink Pen"].tap()

@@ -204,6 +204,98 @@ final class MotionTests: XCTestCase {
     }
 }
 
+final class VectorTests: XCTestCase {
+    func far(_ s: VShape, _ pts: [VPoint]) -> Double { pts.map { s.nearest($0.x, $0.y)!.distance }.max()! }
+
+    func testFitFollowsStrokeWithFewPoints() {
+        let wave = (0...300).map { i -> VPoint in let t = Double(i) / 300; return VPoint(x: t * 800, y: 100 + sin(t * 9) * 80, w: 0.3 + 0.7 * sin(t * .pi)) }
+        let s = VShape(nodes: CurveFit.nodes(for: wave, tolerance: 1.2, width: 14), width: 14)
+        XCTAssertLessThan(far(s, wave), 1.5); XCTAssertLessThan(s.nodes.count, 16)
+        for p in wave { XCTAssertEqual(s.nearest(p.x, p.y)!.w, p.w, accuracy: 0.4) }
+        XCTAssertEqual(s.nodes.last!.x, 800, accuracy: 0.01)
+    }
+    func testFitKeepsCornersAndHandlesTinyStrokes() {
+        let l = (0...50).map { VPoint(x: Double($0) * 4, y: 0) } + (1...50).map { VPoint(x: 200, y: Double($0) * 4) }
+        let n = CurveFit.nodes(for: l, tolerance: 1, width: 6)
+        XCTAssertEqual(n.count, 3); XCTAssertTrue(n[1].isCorner); XCTAssertEqual(n[1].x, 200, accuracy: 0.5)
+        XCTAssertEqual(CurveFit.nodes(for: [VPoint(x: 1, y: 1), VPoint(x: 1.1, y: 1)], tolerance: 1, width: 6).count, 1)
+        XCTAssertTrue(CurveFit.nodes(for: [], tolerance: 1, width: 6).isEmpty)
+        var rng = SplitMix64(state: 3)
+        for _ in 0..<60 {
+            var x = 0.0, y = 0.0
+            let mess = (0..<120).map { _ -> VPoint in x += rng.signed() * 12; y += rng.signed() * 12; return VPoint(x: x, y: y, w: abs(rng.signed())) }
+            let nodes = CurveFit.nodes(for: mess, tolerance: 1, width: 10)
+            XCTAssertTrue(nodes.allSatisfy { [$0.x, $0.y, $0.inX, $0.inY, $0.outX, $0.outY].allSatisfy { $0.isFinite && abs($0) < 5000 } })
+        }
+    }
+    func testSplitKeepsShape() {
+        var s = VShape.shape(.ellipse, from: .zero, to: CGPoint(x: 100, y: 60), even: false)
+        XCTAssertEqual(s.bounds!.width, 100, accuracy: 0.2)
+        let before = s.flattened()
+        s.split(3, 0.3); s.split(0, 0.5)
+        XCTAssertEqual(s.nodes.count, 6); XCTAssertLessThan(far(s, before), 0.05)
+    }
+    func testHitTesting() {
+        var s = VShape.shape(.rectangle, from: .zero, to: CGPoint(x: 100, y: 100), even: false)
+        XCTAssertEqual(s.nodes.count, 4); s.stroke = .black; s.width = 4
+        XCTAssertFalse(s.isHit(50, 50, slack: 3)); XCTAssertTrue(s.isHit(50, 4, slack: 3))
+        s.fill = VFill(color: .white); XCTAssertTrue(s.isHit(50, 50, slack: 3)); XCTAssertFalse(s.isHit(150, 50, slack: 3))
+        let art = VectorArt(shapes: [s, VShape(id: UUID(), nodes: s.nodes, isClosed: true, fill: s.fill)])
+        XCTAssertEqual(art.hit(50, 50, slack: 0), art.shapes[1].id)
+    }
+    func testStrokePiecesWindTheSameWay() {
+        let s = VShape(nodes: CurveFit.nodes(for: (0...100).map { VPoint(x: cos(Double($0) / 10) * 50, y: sin(Double($0) / 10) * 50, w: Double($0) / 100) }, tolerance: 0.5, width: 9), width: 9)
+        for q in s.strokePieces().quads {
+            let area = (0..<4).reduce(0.0) { $0 + q[$1].x * q[($1 + 1) % 4].y - q[($1 + 1) % 4].x * q[$1].y }
+            XCTAssertGreaterThanOrEqual(area, -1e-9)
+        }
+    }
+    func testMorph() {
+        var circle = VShape.shape(.ellipse, from: .zero, to: CGPoint(x: 100, y: 100), even: false)
+        circle.fill = VFill(color: RGBA(r: 1, g: 0, b: 0))
+        var square = VShape.shape(.rectangle, from: CGPoint(x: 200, y: 0), to: CGPoint(x: 300, y: 100), even: false)
+        square.fill = VFill(color: RGBA(r: 0, g: 0, b: 1)); square.split(0, 0.5)
+        let a = VectorArt(shapes: [circle]), b = VectorArt(shapes: [square, circle])
+        let mid = VectorArt.morph(VectorArt(shapes: [circle]), VectorArt(shapes: [square]), 0.5)
+        XCTAssertEqual(mid.shapes[0].bounds!.midX, 150, accuracy: 3); XCTAssertEqual(mid.shapes[0].bounds!.width, 100, accuracy: 25)
+        XCTAssertEqual(mid.shapes[0].fill!.color.r, 0.5)
+        // The circle keeps its identity, so it stays put and the square fades in.
+        let kept = VectorArt.morph(a, b, 0.5)
+        XCTAssertEqual(kept.shapes[0].nodes, circle.nodes); XCTAssertEqual(kept.shapes[1].opacity, 0.5)
+        XCTAssertEqual(VectorArt.morph(a, b, 0), a); XCTAssertEqual(VectorArt.morph(a, b, 1), b)
+    }
+    func film() -> AnimDocument {
+        var doc = AnimDocument.new(name: "v", width: 400, height: 200, fps: 24)
+        let x = UUID(), y = UUID()
+        doc.layers[0].kind = .vector
+        doc.layers[0].exposures = [Exposure(drawing: x, start: 0, length: 4, morph: .linear), Exposure(drawing: y, start: 4, length: 2)]
+        var s = VShape.shape(.rectangle, from: .zero, to: CGPoint(x: 100, y: 100), even: false)
+        s.stroke = .black; s.fill = VFill(color: .white, end: .black)
+        doc.vectors[x] = VectorArt(shapes: [s])
+        doc.vectors[y] = VectorArt(shapes: [s.transformed(Affine(tx: 200))])
+        return doc
+    }
+    func testMorphOverHoldAndSaving() throws {
+        let doc = film(), l = doc.layers[0]
+        XCTAssertEqual(doc.art(l, at: 1)!.shapes[0].nodes[0].x, 50, accuracy: 1e-6)
+        XCTAssertEqual(doc.art(l, at: 4)!.shapes[0].nodes[0].x, 200); XCTAssertNil(doc.art(l, at: 9))
+        let store = ProjectStore(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        try store.save(doc, changed: [:], vectors: doc.vectors, codecTag: 0)
+        XCTAssertEqual(try store.load(doc.id, codecTag: 0).document.vectors, doc.vectors)
+        store.removeUnusedDrawings(doc)
+        XCTAssertEqual(try store.load(doc.id, codecTag: 0).document.layers, doc.layers)
+        try? FileManager.default.removeItem(at: store.root)
+    }
+    func testSVG() throws {
+        var doc = film(); doc.camera = Camera(width: 200, height: 100)
+        doc.vectors[doc.layers[0].exposures[0].drawing]!.shapes[0].nodes[0].w = 0.5
+        let svg = SVG.export(doc, frame: 0, background: true)
+        XCTAssertTrue(svg.contains("viewBox=\"0 0 200 100\"") && svg.contains("linearGradient") && svg.contains("url(#g1)"))
+        XCTAssertFalse(svg.contains("nan") || svg.contains("inf"))
+        try svg.write(toFile: "/tmp/test.svg", atomically: true, encoding: .utf8)
+    }
+}
+
 final class StorageTests: XCTestCase {
     var root: URL!
     override func setUp() { root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString) }

@@ -171,7 +171,8 @@ final class Renderer {
         #else
         let available = Int(os_proc_available_memory())
         #endif
-        cacheCapacity = max(8, min(available / 3, 2_000_000_000) / (width * height * 4))
+        // Vector pictures may add up to a third on top of this.
+        cacheCapacity = max(8, min(available / 4, 2_000_000_000) / (width * height * 4))
     }
 
     private static func makeTexture(_ device: MTLDevice, _ w: Int, _ h: Int, _ format: MTLPixelFormat) -> MTLTexture? {
@@ -203,6 +204,7 @@ final class Renderer {
 
     func trimCache() {
         for (id, _) in cache.sorted(by: { $0.value.used < $1.value.used }).prefix(cache.count * 3 / 4) { cache[id] = nil }
+        dropOldVectors(keeping: 2)
     }
 
     /// nil when nothing has been drawn.
@@ -472,28 +474,37 @@ final class Renderer {
                     let near = layer.neighbors(of: frame, before: onion.showPrevious ? onion.previousCount : 0, after: onion.showNext ? onion.nextCount : 0)
                     for (skins, color) in [(near.previous, onion.previousColor), (near.next, onion.nextColor)] {
                         for (step, skin) in skins.enumerated().reversed() {
-                            guard let t = texture(for: skin.drawing),
-                                  let at = placement(CGAffineTransform(doc.layerMatrix(layer, at: Double(skin.start))).concatenating(space)) else { continue }
-                            blend(t, clip: nil, LayerUniforms(tint: SIMD4(Float(color.r), Float(color.g), Float(color.b), 0.85),
-                                                              axes: at.axes, origin: at.origin,
-                                                              opacity: Float(onion.opacity(step: step, of: skins.count))))
+                            guard let d = drawn(doc, layer, skin.start, space, isSkin: true) else { continue }
+                            blend(d.texture, clip: nil, LayerUniforms(tint: SIMD4(Float(color.r), Float(color.g), Float(color.b), 0.85),
+                                                                      axes: d.axes, origin: d.origin,
+                                                                      opacity: Float(onion.opacity(step: step, of: skins.count))))
                         }
                     }
                 }
-                guard layer.isVisible, layer.opacity > 0, let source = shownTexture(layer, frame) else { continue }
-                guard let at = placement(CGAffineTransform(doc.layerMatrix(layer, at: Double(frame))).concatenating(space)) else { continue }
+                let sketch = vectorSketch?.layer == layer.id ? vectorSketch?.texture : nil
+                guard layer.isVisible, layer.opacity > 0 else { continue }
+                let source = drawn(doc, layer, frame, space)
+                guard source != nil || sketch != nil else { continue }
                 let fade = layer.motion?.pose(at: Double(frame)).opacity ?? 1
-                var u = LayerUniforms(axes: at.axes, origin: at.origin, opacity: Float(layer.opacity * fade), blend: Int32(layer.blend.rawValue))
+                var u = LayerUniforms(opacity: Float(layer.opacity * fade), blend: Int32(layer.blend.rawValue))
                 var clip: MTLTexture?
                 if let base = doc.clipBase(of: i) {
-                    guard doc.layers[base].isVisible, let t = shownTexture(doc.layers[base], frame),
-                          let at = placement(CGAffineTransform(doc.layerMatrix(doc.layers[base], at: Double(frame))).concatenating(space)) else { continue }
-                    u.clipAxes = at.axes
-                    u.clipOrigin = at.origin
-                    clip = t
+                    guard doc.layers[base].isVisible, let d = drawn(doc, doc.layers[base], frame, space) else { continue }
+                    clip = d.texture
                     u.clipped = 1
+                    u.clipAxes = d.axes
+                    u.clipOrigin = d.origin
                 }
-                blend(source, clip: clip, u)
+                if let source {
+                    u.axes = source.axes
+                    u.origin = source.origin
+                    blend(source.texture, clip: clip, u)
+                }
+                if let sketch {
+                    u.axes = SIMD4(1, 0, 0, 1)
+                    u.origin = SIMD4(0, 0, 0, 1)
+                    blend(sketch, clip: clip, u)
+                }
             }
         }
         return target
@@ -539,9 +550,80 @@ final class Renderer {
         return paintBounds(of: t, near: area)
     }
 
-    private func shownTexture(_ layer: AnimLayer, _ frame: Int) -> MTLTexture? {
-        if layer.id == liveLayer { return live }
-        return layer.exposure(at: frame).flatMap { texture(for: $0.drawing) }
+    /// A layer's picture at a frame and how to place it on the page, or nil if there's nothing to show.
+    private func drawn(_ doc: AnimDocument, _ layer: AnimLayer, _ frame: Int, _ space: CGAffineTransform,
+                       isSkin: Bool = false) -> (texture: MTLTexture, axes: SIMD4<Float>, origin: SIMD4<Float>)? {
+        let matrix = CGAffineTransform(doc.layerMatrix(layer, at: Double(frame))).concatenating(space)
+        if layer.isVector {
+            // Vector artwork is drawn in place, so it needs no further placing.
+            guard let e = layer.exposure(at: frame), let art = doc.art(layer, at: frame), !art.shapes.isEmpty,
+                  let t = vectorTexture(art, drawing: e.drawing, matrix: matrix) else { return nil }
+            return (t, SIMD4(1, 0, 0, 1), SIMD4(0, 0, 0, 1))
+        }
+        guard let at = placement(matrix) else { return nil }
+        if layer.id == liveLayer && !isSkin { return (live, at.axes, at.origin) }
+        return layer.exposure(at: frame).flatMap { texture(for: $0.drawing) }.map { ($0, at.axes, at.origin) }
+    }
+
+    // MARK: Vector artwork
+
+    private struct VectorKey: Hashable { var drawing: UUID; var m: [CGFloat] }
+    private struct VectorCached { var art: VectorArt; var texture: MTLTexture; var used: Int }
+    private var vectorCache: [VectorKey: [VectorCached]] = [:]
+    private var vectorCount = 0
+
+    private func vectorTexture(_ art: VectorArt, drawing: UUID, matrix m: CGAffineTransform) -> MTLTexture? {
+        guard abs(m.a * m.d - m.b * m.c) > 1e-6 else { return nil }
+        useCounter += 1
+        let key = VectorKey(drawing: drawing, m: [m.a, m.b, m.c, m.d, m.tx, m.ty])
+        if let i = vectorCache[key]?.firstIndex(where: { $0.art == art }) {
+            vectorCache[key]![i].used = useCounter
+            return vectorCache[key]![i].texture
+        }
+        if vectorCount >= max(4, cacheCapacity / 3) { dropOldVectors(keeping: max(2, cacheCapacity / 4)) }
+        guard let t = rasterized(art, m) else { return nil }
+        vectorCache[key, default: []].append(VectorCached(art: art, texture: t, used: useCounter))
+        vectorCount += 1
+        return t
+    }
+
+    private func dropOldVectors(keeping n: Int) {
+        let uses = vectorCache.values.flatMap { $0.map(\.used) }.sorted(by: >)
+        guard uses.count > n else { return }
+        let limit = uses[n]
+        vectorCache = vectorCache.compactMapValues { list in
+            let kept = list.filter { $0.used > limit }
+            return kept.isEmpty ? nil : kept
+        }
+        vectorCount = vectorCache.values.reduce(0) { $0 + $1.count }
+    }
+
+    private func rasterized(_ art: VectorArt, _ matrix: CGAffineTransform) -> MTLTexture? {
+        guard let t = Self.makeTexture(device, width, height, .rgba8Unorm) else { return nil }
+        for key in TileGrid.keys(in: canvasRect, width: width, height: height) { upload(nil, key, to: t) }
+        if let p = VectorRaster.pixels(art, matrix: matrix, width: width, height: height) {
+            p.data.withUnsafeBytes {
+                t.replace(region: MTLRegionMake2D(Int(p.rect.minX), Int(p.rect.minY), Int(p.rect.width), Int(p.rect.height)), mipmapLevel: 0,
+                          withBytes: $0.baseAddress!, bytesPerRow: Int(p.rect.width) * 4)
+            }
+        }
+        return t
+    }
+
+    /// The shape being drawn right now, shown over its layer without redrawing the rest of it.
+    private var vectorSketch: (layer: UUID, texture: MTLTexture)?
+
+    func previewShape(_ shape: VShape?, layer: UUID, matrix: CGAffineTransform) {
+        vectorSketch = shape.flatMap { rasterized(VectorArt(shapes: [$0]), matrix) }.map { (layer, $0) }
+    }
+
+    /// Turns vector artwork into painted pixels.
+    func paintArt(_ art: VectorArt, into drawing: UUID) {
+        var map: TileMap = [:]
+        if let t = rasterized(art, .identity), let box = art.bounds {
+            for key in TileGrid.keys(in: box.insetBy(dx: -2, dy: -2), width: width, height: height) { map[key] = download(key, from: t) }
+        }
+        setTiles(map, for: drawing)
     }
 
     /// All pixels of a finished composite, RGBA with premultiplied alpha.

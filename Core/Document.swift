@@ -80,6 +80,8 @@ struct Exposure: Codable, Hashable, Identifiable {
     var drawing: UUID
     var start: Int
     var length: Int
+    /// Turns into the next drawing over this hold. Vector layers only.
+    var morph: Ease?
     var end: Int { start + length }
     func contains(_ frame: Int) -> Bool { frame >= start && frame < end }
 }
@@ -100,6 +102,10 @@ struct AnimLayer: Codable, Hashable, Identifiable {
     var exposures: [Exposure] = []
     /// Optional so films saved before motion existed still open.
     var motion: Motion?
+    var kind: Kind?
+
+    enum Kind: String, Codable { case vector }
+    var isVector: Bool { kind == .vector }
 }
 
 struct FrameRange: Codable, Hashable {
@@ -123,6 +129,12 @@ struct AnimDocument: Codable, Hashable, Identifiable {
     var camera: Camera?
     var created = Date()
     var modified = Date()
+    /// Artwork of vector drawings. Saved in its own files, so it is left out of `CodingKeys`.
+    var vectors: [UUID: VectorArt] = [:]
+
+    enum CodingKeys: String, CodingKey {
+        case formatVersion, id, name, width, height, fps, background, transparentBackground, layers, playbackRange, camera, created, modified
+    }
 
     static let frameRates = [12, 15, 24, 25, 30, 48, 60]
 

@@ -28,16 +28,18 @@ struct ProjectStore {
     private func backup(_ f: URL) -> URL { f.appendingPathComponent("manifest.backup.json") }
     private func cels(_ f: URL) -> URL { f.appendingPathComponent("cels", isDirectory: true) }
     private func cel(_ f: URL, _ id: UUID) -> URL { cels(f).appendingPathComponent("\(id.uuidString).cel") }
+    private func vector(_ f: URL, _ id: UUID) -> URL { cels(f).appendingPathComponent("\(id.uuidString).vector") }
     func thumbnailURL(_ id: UUID) -> URL { folder(id).appendingPathComponent("thumbnail.png") }
 
     /// Writes changed drawings first and the manifest last, so an interrupted
     /// save always leaves a project that opens.
-    func save(_ document: AnimDocument, changed: [UUID: TileMap], codecTag: UInt8, thumbnail: Data? = nil) throws {
+    func save(_ document: AnimDocument, changed: [UUID: TileMap], vectors: [UUID: VectorArt] = [:], codecTag: UInt8, thumbnail: Data? = nil) throws {
         let f = folder(document.id)
         try fm.createDirectory(at: cels(f), withIntermediateDirectories: true)
         for (id, tiles) in changed {
             try CelFile.encode(tiles, codecTag: codecTag).write(to: cel(f, id), options: .atomic)
         }
+        for (id, art) in vectors { try JSONEncoder().encode(art).write(to: vector(f, id), options: .atomic) }
         if let old = try? Data(contentsOf: manifest(f)), Self.decode(old) != nil {
             try old.write(to: backup(f), options: .atomic)
         }
@@ -57,10 +59,14 @@ struct ProjectStore {
 
     func load(_ id: UUID, codecTag: UInt8) throws -> Loaded {
         let f = folder(id)
-        guard let (doc, usedBackup) = readDocument(f) else { throw StoreError.unreadable(f.lastPathComponent) }
+        guard var (doc, usedBackup) = readDocument(f) else { throw StoreError.unreadable(f.lastPathComponent) }
         var tiles: [UUID: TileMap] = [:]
         var lost = 0
         for drawing in doc.drawingIDs {
+            let shapes = vector(f, drawing)
+            if fm.fileExists(atPath: shapes.path) {
+                if let d = try? Data(contentsOf: shapes), let art = try? JSONDecoder().decode(VectorArt.self, from: d) { doc.vectors[drawing] = art } else { lost += 1 }
+            }
             let url = cel(f, drawing)
             guard fm.fileExists(atPath: url.path) else { continue } // never drawn on
             if let d = try? Data(contentsOf: url), let t = CelFile.decode(d, codecTag: codecTag) { tiles[drawing] = t } else { lost += 1 }
@@ -103,7 +109,7 @@ struct ProjectStore {
     func removeUnusedDrawings(_ document: AnimDocument) {
         let used = document.drawingIDs
         let files = (try? fm.contentsOfDirectory(at: cels(folder(document.id)), includingPropertiesForKeys: nil)) ?? []
-        for file in files where file.pathExtension == "cel" {
+        for file in files where ["cel", "vector"].contains(file.pathExtension) {
             if let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent), !used.contains(id) {
                 try? fm.removeItem(at: file)
             }

@@ -196,7 +196,13 @@ struct LayersPanel: View {
         VStack(spacing: 6) {
             ForEach(model.document.layers.reversed()) { row($0) }
             HStack(spacing: 2) {
-                IconButton(title: "Add layer", symbol: "plus") { model.addLayer() }
+                Menu {
+                    Button("Painted Layer", systemImage: "paintbrush.pointed") { model.addLayer() }
+                    Button("Vector Layer", systemImage: "square.on.circle") { model.addLayer(vector: true) }
+                } label: {
+                    Image(systemName: "plus").font(.system(size: 17, weight: .medium)).foregroundStyle(Theme.text).frame(width: 40, height: 40).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Add layer")
                 IconButton(title: "Duplicate layer", symbol: "plus.square.on.square") { model.duplicateLayer(model.activeLayerID) }
                 IconButton(title: "Move layer up", symbol: "arrow.up") { model.moveLayer(model.activeLayerID, by: 1) }
                     .disabled(model.activeLayerIndex == model.document.layers.count - 1)
@@ -225,7 +231,7 @@ struct LayersPanel: View {
             RoundedRectangle(cornerRadius: 2).fill(Theme.labels[min(layer.label, Theme.labels.count - 1)]).frame(width: 4, height: 28)
             VStack(alignment: .leading, spacing: 1) {
                 Text(layer.name).font(.subheadline).lineLimit(1)
-                Text("\(layer.blend.title), \(Int((layer.opacity * 100).rounded()))%").font(.caption2).foregroundStyle(Theme.dim).monospacedDigit()
+                Text((layer.isVector ? "Vector, " : "") + "\(layer.blend.title), \(Int((layer.opacity * 100).rounded()))%").font(.caption2).foregroundStyle(Theme.dim).monospacedDigit()
             }
             Spacer(minLength: 0)
             IconButton(title: layer.isLocked ? "Unlock \(layer.name)" : "Lock \(layer.name)", symbol: layer.isLocked ? "lock.fill" : "lock.open", size: 32) {
@@ -267,7 +273,7 @@ struct LayersPanel: View {
             }
             Toggle("Clip to layer below", isOn: Binding { layer.isClipped } set: { v in model.editLayer(layer.id, "Clip Layer") { $0.isClipped = v } })
                 .disabled(model.activeLayerIndex == 0)
-            Toggle("Paint only on existing paint", isOn: Binding { layer.alphaLock } set: { v in model.editLayer(layer.id, "Alpha Lock") { $0.alphaLock = v } })
+            if !layer.isVector { Toggle("Paint only on existing paint", isOn: Binding { layer.alphaLock } set: { v in model.editLayer(layer.id, "Alpha Lock") { $0.alphaLock = v } }) }
             Button("Rename") { name = layer.name; renaming = layer.id }
         }
         .font(.footnote)

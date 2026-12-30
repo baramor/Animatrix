@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum PanelKind: String, CaseIterable, Codable, Identifiable {
-    case color, brush, layers, motion, onion, guides
+    case color, brush, layers, shape, motion, onion, guides
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -9,6 +9,7 @@ enum PanelKind: String, CaseIterable, Codable, Identifiable {
         case .brush: return "Brushes"
         case .layers: return "Layers"
         case .motion: return "Motion"
+        case .shape: return "Shape"
         case .onion: return "Onion Skin"
         case .guides: return "Guides and Input"
         }
@@ -19,6 +20,7 @@ enum PanelKind: String, CaseIterable, Codable, Identifiable {
         case .brush: return "slider.horizontal.3"
         case .layers: return "square.3.layers.3d"
         case .motion: return "point.topleft.down.to.point.bottomright.curvepath"
+        case .shape: return "square.on.circle"
         case .onion: return "circle.dotted.circle"
         case .guides: return "grid"
         }
@@ -96,7 +98,7 @@ struct StudioView: View {
                     }
                 }
             }
-            .overlay(alignment: .bottom) { SelectionBar(model: model).padding(.bottom, 16) }
+            .overlay(alignment: .bottom) { VStack(spacing: 8) { VectorBar(model: model); SelectionBar(model: model) }.padding(.bottom, 16) }
             .overlay(alignment: .top) { notice }
             .overlay(alignment: .topLeading) { cameraBadge }
             .overlay(alignment: .bottomLeading) { if workspace.isFullScreen { fullScreenControls } }
@@ -110,6 +112,7 @@ struct StudioView: View {
         case .brush: BrushPanel(model: model)
         case .layers: LayersPanel(model: model)
         case .motion: MotionPanel(model: model)
+        case .shape: ShapePanel(model: model)
         case .onion: OnionPanel(model: model)
         case .guides: GuidesPanel(model: model)
         }
@@ -175,7 +178,7 @@ struct StudioView: View {
             saveMark.padding(.leading, 8)
             Spacer(minLength: 12)
             IconButton(title: "Undo", symbol: "arrow.uturn.backward") { model.undo() }
-                .keyboardShortcut("z").disabled(!model.canUndo && model.selection == nil)
+                .keyboardShortcut("z").disabled(!model.canUndo && model.selection == nil && model.penShape == nil)
             IconButton(title: "Redo", symbol: "arrow.uturn.forward") { model.redo() }
                 .keyboardShortcut("z", modifiers: [.command, .shift]).disabled(!model.canRedo)
             divider
@@ -225,7 +228,7 @@ struct FloatingPanel<Content: View>: View {
     @GestureState private var drag = CGSize.zero
 
     private let width: CGFloat = 288
-    private var saved: CGSize { workspace.saved.offsets[kind.rawValue] ?? CGSize(width: kind == .layers || kind == .motion ? 0 : -300, height: 0) }
+    private var saved: CGSize { workspace.saved.offsets[kind.rawValue] ?? CGSize(width: kind == .layers || kind == .motion || kind == .shape ? 0 : -300, height: 0) }
 
     private func clamp(_ o: CGSize) -> CGSize {
         CGSize(width: min(0, max(-(space.width - width - 24), o.width)), height: max(0, min(space.height - 80, o.height)))
@@ -281,7 +284,7 @@ struct SelectionBar: View {
             .padding(5)
             .background(Theme.panel, in: RoundedRectangle(cornerRadius: 14))
             .shadow(color: .black.opacity(0.4), radius: 14, y: 5)
-        } else if model.tool == .lasso {
+        } else if model.tool == .lasso && !model.isVector {
             Button("Select whole drawing") { model.selectAll() }
                 .keyboardShortcut("a")
                 .buttonStyle(PressStyle())
@@ -302,7 +305,7 @@ struct ToolRail: View {
         VStack(spacing: 8) {
             ScrollView(showsIndicators: false) {
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(42), spacing: 2), count: isShort ? 2 : 1), spacing: 2) {
-                    ForEach(Tool.allCases, id: \.self) { tool in
+                    ForEach(Tool.allCases.filter { !$0.needsVector || model.isVector }, id: \.self) { tool in
                         IconButton(title: tool.title, symbol: tool.symbol, isOn: model.tool == tool, size: 42) { model.tool = tool }
                             .keyboardShortcut(tool.shortcut, modifiers: [])
                     }

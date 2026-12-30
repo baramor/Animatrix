@@ -13,7 +13,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     override class var layerClass: AnyClass { CAMetalLayer.self }
     private var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
 
-    private let model: StudioModel
+    let model: StudioModel
     private var link: CADisplayLink?
     /// Canvas pixels to view points.
     private var view = CGAffineTransform.identity
@@ -24,7 +24,15 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     private var touch: UITouch?
     private var action = Action.none
     private var builder: StrokeBuilder?
-    private var strokeDirty = false
+    var strokeDirty = false
+    // Vector drawing in progress; see CanvasView+Vector.swift.
+    var vectorAction = VectorAction.none
+    var vectorPoints: [VPoint] = []
+    var vectorLift: VPoint?
+    var vectorBrush: Brush?
+    var vectorStart = CGPoint.zero
+    var vectorEnd = CGPoint.zero
+    var vectorMoved = false
     private var lasso: [CGPoint] = []
     private var toolBeforeEraser = Tool.brush
 
@@ -156,7 +164,11 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
 
     private func draw() {
         model.tick()
-        if strokeDirty, let layer = model.activeLayer {
+        if strokeDirty, model.isVector {
+            strokeDirty = false
+            previewVector()
+            model.compositeDirty = true
+        } else if strokeDirty, let layer = model.activeLayer {
             strokeDirty = false
             model.renderer.previewStroke(on: model.activeExposure?.drawing, layer: layer.id, paint: model.currentPaint)
             model.compositeDirty = true
@@ -185,6 +197,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         defer { CATransaction.commit() }
         handles.path = nil
         updateMotionMarks()
+        if updateVectorMarks() { return }
         if let s = model.selection {
             let corners = selectionCorners(s)
             outline.path = boxPath(corners)
@@ -202,6 +215,12 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         } else {
             outline.path = nil
         }
+    }
+
+    func showVectorMarks(line: CGPath, dots: CGPath, arms: CGPath) {
+        outline.path = line
+        handles.path = dots
+        pivotMark.path = arms
     }
 
     private func boxPath(_ corners: [CGPoint], knob: Bool = true) -> CGPath {
@@ -236,9 +255,10 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         guard isMoving else { return nil }
         if case .camera = model.motionTarget { return cameraCorners() }
         guard let drawing = model.activeExposure?.drawing else { return nil }
+        if model.isVector { boxCache = nil }
         // Finding the painted area is slow, so only repeat it when the drawing changes.
         let revision = model.renderer.revision
-        if boxCache?.drawing != drawing || boxCache?.tiles != revision { boxCache = (drawing, revision, model.renderer.bounds(of: drawing)) }
+        if boxCache?.drawing != drawing || boxCache?.tiles != revision { boxCache = (drawing, revision, model.drawingBounds(drawing)) }
         guard let b = boxCache?.box else { return nil }
         return [CGPoint(x: b.minX, y: b.minY), CGPoint(x: b.maxX, y: b.minY), CGPoint(x: b.maxX, y: b.maxY), CGPoint(x: b.minX, y: b.maxY)].map { $0.applying(art) }
     }
@@ -410,11 +430,11 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     }
 
     /// The active layer's own pixels to view points. Differs from `view` once the layer has moved.
-    private var art: CGAffineTransform { model.activeMatrix.concatenating(view) }
-    private func canvasPoint(_ p: CGPoint) -> CGPoint { p.applying(art.inverted()) }
+    var art: CGAffineTransform { model.activeMatrix.concatenating(view) }
+    func canvasPoint(_ p: CGPoint) -> CGPoint { p.applying(art.inverted()) }
     private func pagePoint(_ p: CGPoint) -> CGPoint { p.applying(view.inverted()) }
 
-    private func sample(_ t: UITouch) -> StrokeSample {
+    func sample(_ t: UITouch) -> StrokeSample {
         let p = canvasPoint(t.preciseLocation(in: self))
         guard t.type == .pencil else { return StrokeSample(position: p, pressure: 0.8) }
         // A relaxed stroke reads about 1.0, so scale to leave room on both sides.
@@ -428,6 +448,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     private func begin(at p: CGPoint, _ t: UITouch) {
         let c = canvasPoint(p)
         action = .none
+        if beginVector(at: p, c, t) { return }
         switch model.tool {
         case .brush, .eraser:
             guard model.canPaint() else { return }
@@ -442,6 +463,8 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
             action = .shape(kind, from: c, to: c)
         case .move:
             if model.looksThroughCamera { model.show("Leave the camera view to move things.") } else { beginPose(at: p) }
+        case .pen, .points:
+            break // Handled by beginVector.
         case .fill:
             model.fill(at: c)
         case .eyedropper:
@@ -470,7 +493,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     }
 
     /// Keeps the mark the size it looks in the tool rail, however far the layer is scaled.
-    private func scaledBrush() -> Brush {
+    func scaledBrush() -> Brush {
         var b = model.brush
         if !b.isPixel { b.size /= max(0.02, Double(model.activeMatrix.meanScale)) }
         return b
@@ -488,6 +511,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     }
 
     private func move(_ touches: [UITouch]) {
+        if moveVector(touches) { return }
         guard let last = touches.last else { return }
         let c = canvasPoint(last.preciseLocation(in: self))
         switch action {
@@ -542,6 +566,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     }
 
     private func end() {
+        endVector()
         switch action {
         case .stroke:
             if let tail = builder?.finish() { send(tail) }
@@ -570,6 +595,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     }
 
     private func cancelAction() {
+        cancelVector()
         switch action {
         case .stroke, .shape: model.renderer.endPreview()
         case .movePose, .scalePose, .turnPose, .movePivot: model.cancelLiveEdit()
@@ -582,7 +608,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     private func reset() {
         action = .none
         builder = nil
-        strokeDirty = false
+        strokeDirty = model.penShape != nil
         lasso = []
         model.canvasChanged()
     }

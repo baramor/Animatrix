@@ -3,7 +3,7 @@ import QuartzCore
 import SwiftUI
 
 enum Tool: Hashable, CaseIterable {
-    case brush, eraser, fill, eyedropper, lasso, move, line, rectangle, ellipse
+    case brush, eraser, fill, eyedropper, lasso, move, pen, points, line, rectangle, ellipse
 
     var title: String {
         switch self {
@@ -13,6 +13,8 @@ enum Tool: Hashable, CaseIterable {
         case .eyedropper: return "Eyedropper"
         case .lasso: return "Lasso and transform"
         case .move: return "Move and animate"
+        case .pen: return "Pen"
+        case .points: return "Edit points"
         case .line: return "Line"
         case .rectangle: return "Rectangle"
         case .ellipse: return "Ellipse"
@@ -26,6 +28,8 @@ enum Tool: Hashable, CaseIterable {
         case .eyedropper: return "eyedropper"
         case .lasso: return "lasso"
         case .move: return "arrow.up.and.down.and.arrow.left.and.right"
+        case .pen: return "point.topleft.down.to.point.bottomright.curvepath.fill"
+        case .points: return "cursorarrow"
         case .line: return "line.diagonal"
         case .rectangle: return "rectangle"
         case .ellipse: return "circle"
@@ -39,11 +43,15 @@ enum Tool: Hashable, CaseIterable {
         case .eyedropper: return "i"
         case .lasso: return "s"
         case .move: return "v"
+        case .pen: return "p"
+        case .points: return "a"
         case .line: return "l"
         case .rectangle: return "r"
         case .ellipse: return "o"
         }
     }
+    /// Only offered on vector layers.
+    var needsVector: Bool { self == .pen || self == .points }
     var shape: ShapeKind? {
         switch self {
         case .line: return .line
@@ -143,6 +151,7 @@ final class StudioModel {
         onion = Settings.load("onion") ?? OnionSettings()
         fingerDraws = Settings.load("fingerDraws") ?? true
         newDrawingLength = Settings.load("newDrawingLength") ?? 2
+        savedVectors = document.vectors
         refreshThumbnails(document.drawingIDs)
         if loaded.lostDrawings > 0 {
             show("\(loaded.lostDrawings) damaged drawing\(loaded.lostDrawings == 1 ? "" : "s") could not be read and will appear blank.")
@@ -150,6 +159,17 @@ final class StudioModel {
             show("The last save was interrupted, so this opened from the previous one.")
         }
     }
+
+    // MARK: Vector state
+
+    /// Shapes picked with the point tool.
+    var selectedShapes: Set<UUID> = [] { didSet { viewDirty = true } }
+    var selectedNode: Int? { didSet { viewDirty = true } }
+    /// Path being placed with the pen.
+    var penShape: VShape? { didSet { viewDirty = true } }
+    var fillsNewShapes = false
+    @ObservationIgnored private var savedVectors: [UUID: VectorArt] = [:]
+    @ObservationIgnored private var copiedArt: VectorArt?
 
     // MARK: Lookups
 
@@ -220,14 +240,22 @@ final class StudioModel {
 
     private func record(_ name: String, before: AnimDocument, after: AnimDocument, patches: [PixelPatch]) {
         guard before != after || !patches.isEmpty else { return }
+        let redrawn = Self.redrawn(before, after)
         document = after
         history.push(UndoStep(name: name, documentBefore: before, documentAfter: after, patches: patches))
-        changed(patches.map(\.drawing))
+        changed(patches.map(\.drawing) + redrawn)
+    }
+
+    /// Vector drawings that differ between two versions of the film.
+    private static func redrawn(_ a: AnimDocument, _ b: AnimDocument) -> [UUID] {
+        Set(a.vectors.keys).union(b.vectors.keys).filter { a.vectors[$0] != b.vectors[$0] }
     }
 
     private func changed(_ drawings: [UUID]) {
         if document.camera == nil { editsCamera = false; looksThroughCamera = false }
         if document.index(of: activeLayerID) == nil { activeLayerID = document.layers.last?.id ?? UUID() }
+        checkVectorSelection()
+        if tool.needsVector && !isVector { tool = .brush }
         canUndo = history.canUndo
         canRedo = history.canRedo
         currentFrame = max(0, currentFrame)
@@ -238,21 +266,24 @@ final class StudioModel {
 
     func undo() {
         if selection != nil { cancelSelection(); return }
+        if penShape != nil { undoPenPoint(); return }
         stop()
         guard let step = history.undo() else { return }
         for p in step.patches.reversed() { renderer.apply(p, undo: true) }
+        let redrawn = Self.redrawn(document, step.documentBefore)
         document = step.documentBefore
         currentFrame = min(currentFrame, document.frameCount - 1)
-        changed(step.patches.map(\.drawing))
+        changed(step.patches.map(\.drawing) + redrawn)
     }
 
     func redo() {
         stop()
         guard selection == nil, let step = history.redo() else { return }
         for p in step.patches { renderer.apply(p, undo: false) }
+        let redrawn = Self.redrawn(document, step.documentAfter)
         document = step.documentAfter
         currentFrame = min(currentFrame, document.frameCount - 1)
-        changed(step.patches.map(\.drawing))
+        changed(step.patches.map(\.drawing) + redrawn)
     }
 
     // MARK: Painting
@@ -289,7 +320,7 @@ final class StudioModel {
         record(name, before: before, after: after, patches: [patch])
     }
 
-    private func noteColor() {
+    func noteColor() {
         guard recentColors.first != color else { return }
         recentColors.removeAll { $0 == color }
         recentColors.insert(color, at: 0)
@@ -332,6 +363,7 @@ final class StudioModel {
 
     func select(_ path: CGPath) {
         guard canPaint(), let e = activeExposure else { return }
+        if isVector { selectShapes(in: path); return }
         guard let bounds = renderer.lift(path, from: e.drawing) else { show("Nothing drawn inside that loop."); return }
         selection = Selection(drawing: e.drawing, layer: activeLayerID, bounds: bounds)
         transformSelection { _ in }
@@ -384,6 +416,9 @@ final class StudioModel {
 
     private func toolChanged(from old: Tool) {
         if old == .lasso { finishSelection() }
+        if old == .pen { finishPen() }
+        if old == .points { deselectShapes() }
+        if tool.needsVector && !isVector { tool = .brush; show("That tool works on vector layers. Add one in the Layers panel.") }
         viewDirty = true
     }
 
@@ -393,6 +428,8 @@ final class StudioModel {
         let frame = max(0, frame)
         guard frame != currentFrame else { return }
         finishSelection()
+        finishPen()
+        deselectShapes()
         currentFrame = frame
         canvasChanged()
     }
@@ -423,6 +460,8 @@ final class StudioModel {
             }
         }
         renderer.prewarm(needed)
+        finishPen()
+        deselectShapes()
         let start = !loops && currentFrame >= range.last ? range.first : currentFrame
         clock = PlaybackClock(range: range, startFrame: start, fps: Double(document.fps) * speed, loops: loops)
         playStart = CACurrentMediaTime()
@@ -453,11 +492,17 @@ final class StudioModel {
 
     // MARK: Drawings on the timeline
 
-    private func editActiveLayer(_ name: String, _ change: (inout AnimLayer) -> Void) {
+    /// `copying` duplicates artwork from one drawing to another; `art` sets vector artwork.
+    private func editActiveLayer(_ name: String, copying: [UUID: UUID] = [:], art: [UUID: VectorArt] = [:], _ change: (inout AnimLayer) -> Void) {
         stop()
         guard let i = activeLayerIndex else { return }
         if document.layers[i].isLocked { show("“\(document.layers[i].name)” is locked."); return }
-        edit(name) { change(&$0.layers[i]) }
+        for (from, to) in copying where !isVector { renderer.copyDrawing(from: from, to: to) }
+        edit(name) {
+            for (from, to) in copying { $0.vectors[to] = $0.vectors[from] }
+            for (id, a) in art { $0.vectors[id] = a }
+            change(&$0.layers[i])
+        }
     }
 
     func addDrawing() {
@@ -471,8 +516,7 @@ final class StudioModel {
         guard let e = activeExposure else { return }
         let copy = UUID()
         var start = currentFrame
-        editActiveLayer("Duplicate Drawing") {
-            renderer.copyDrawing(from: e.drawing, to: copy)
+        editActiveLayer("Duplicate Drawing", copying: [e.drawing: copy]) {
             start = $0.addDrawing(copy, at: currentFrame, length: e.length)
         }
         refreshThumbnails([copy])
@@ -482,17 +526,19 @@ final class StudioModel {
     func copyDrawing() {
         finishSelection()
         guard let e = activeExposure else { return }
-        copied = renderer.tiles[e.drawing] ?? [:]
+        copied = isVector ? nil : renderer.tiles[e.drawing] ?? [:]
+        copiedArt = isVector ? document.vectors[e.drawing] ?? VectorArt() : nil
         hasCopiedDrawing = true
         show("Drawing copied.")
     }
 
     func pasteDrawing() {
-        guard let copied else { return }
         let id = UUID()
         var start = currentFrame
-        editActiveLayer("Paste Drawing") {
-            renderer.setTiles(copied, for: id)
+        if isVector && copiedArt == nil { show("That drawing is painted, so it can't go on a vector layer."); return }
+        guard copied != nil || copiedArt != nil else { return }
+        editActiveLayer("Paste Drawing", art: isVector ? copiedArt.map { [id: $0] } ?? [:] : [:]) {
+            if !isVector { if let copiedArt { renderer.paintArt(copiedArt, into: id) } else if let copied { renderer.setTiles(copied, for: id) } }
             start = $0.addDrawing(id, at: currentFrame, length: newDrawingLength)
         }
         refreshThumbnails([id])
@@ -510,8 +556,9 @@ final class StudioModel {
         finishSelection()
         guard let e = activeExposure, e.start < currentFrame else { show("Move the playhead inside a held drawing to split it."); return }
         let copy = UUID()
-        editActiveLayer("Split Hold") {
-            renderer.copyDrawing(from: e.drawing, to: copy)
+        // Splitting a morph keeps the in-between shape as a drawing of its own.
+        let between = activeLayer.flatMap { $0.isVector ? document.art($0, at: currentFrame) : nil }
+        editActiveLayer("Split Hold", copying: [e.drawing: copy], art: between.map { [copy: $0] } ?? [:]) {
             _ = $0.splitHold(at: currentFrame, newDrawing: copy)
         }
         refreshThumbnails([copy])
@@ -589,8 +636,8 @@ final class StudioModel {
     /// Middle of the active drawing, where a move naturally turns and scales.
     func drawingCenter() -> CGPoint? {
         guard let drawing = activeExposure?.drawing ?? activeLayer?.exposures.last?.drawing else { return nil }
-        if centerCache?.drawing != drawing || centerCache?.revision != renderer.revision {
-            centerCache = (drawing, renderer.revision, renderer.bounds(of: drawing).map { CGPoint(x: $0.midX, y: $0.midY) })
+        if isVector || centerCache?.drawing != drawing || centerCache?.revision != renderer.revision {
+            centerCache = (drawing, renderer.revision, drawingBounds(drawing).map { CGPoint(x: $0.midX, y: $0.midY) })
         }
         return centerCache?.center
     }
@@ -669,17 +716,25 @@ final class StudioModel {
     func activate(_ layer: UUID) {
         guard layer != activeLayerID else { return }
         finishSelection()
+        finishPen()
+        deselectShapes()
         activeLayerID = layer
+        if tool.needsVector && !isVector { tool = .brush }
         canvasChanged()
     }
 
-    func addLayer() {
+    func addLayer(vector: Bool = false) {
+        finishPen()
+        deselectShapes()
         let at = (activeLayerIndex ?? document.layers.count - 1) + 1
         let used = Set(document.layers.map(\.name))
-        let n = (1...).first { !used.contains("Layer \($0)") }!
-        let layer = AnimLayer(name: "Layer \(n)")
+        let word = vector ? "Vector" : "Layer"
+        let n = (1...).first { !used.contains("\(word) \($0)") }!
+        var layer = AnimLayer(name: "\(word) \(n)")
+        layer.kind = vector ? .vector : nil
         edit("Add Layer") { $0.layers.insert(layer, at: at) }
         activeLayerID = layer.id
+        if tool.needsVector && !isVector { tool = .brush }
         canvasChanged()
     }
 
@@ -696,12 +751,15 @@ final class StudioModel {
             let new = ids[old] ?? UUID()
             if ids[old] == nil {
                 ids[old] = new
-                renderer.copyDrawing(from: old, to: new)
+                if !copy.isVector { renderer.copyDrawing(from: old, to: new) }
             }
             copy.exposures[n].id = UUID()
             copy.exposures[n].drawing = new
         }
-        edit("Duplicate Layer") { $0.layers.insert(copy, at: i + 1) }
+        edit("Duplicate Layer") {
+            for (old, new) in ids { $0.vectors[new] = $0.vectors[old] }
+            $0.layers.insert(copy, at: i + 1)
+        }
         refreshThumbnails(Set(ids.values))
         activate(copy.id)
     }
@@ -750,13 +808,14 @@ final class StudioModel {
 
     // MARK: Thumbnails and saving
 
-    private func refreshThumbnails(_ ids: Set<UUID>) {
+    func refreshThumbnails(_ ids: Set<UUID>) {
         for id in ids { thumbnailVersions[id, default: 0] += 1 }
-        let work = ids.map { ($0, renderer.tiles[$0] ?? [:], thumbnailVersions[$0]!) }
+        let work = ids.map { ($0, renderer.tiles[$0] ?? [:], document.vectors[$0], thumbnailVersions[$0]!) }
         let (w, h, codec) = (document.width, document.height, renderer.codec)
         Task.detached(priority: .utility) { [weak self] in
-            for (id, tiles, version) in work {
-                let image = PixelImage.thumbnail(tiles, width: w, height: h, maxSide: 96, codec: codec).map { UIImage(cgImage: $0) }
+            for (id, tiles, art, version) in work {
+                let picture = art.map { VectorRaster.thumbnail($0, width: w, height: h, maxSide: 96) } ?? PixelImage.thumbnail(tiles, width: w, height: h, maxSide: 96, codec: codec)
+                let image = picture.map { UIImage(cgImage: $0) }
                 await self?.setThumbnail(image, id, version)
             }
         }
@@ -784,6 +843,7 @@ final class StudioModel {
         guard saveState != .saved else { return }
         saveState = .saving
         let changed = renderer.takeUnsaved()
+        let vectors = document.vectors.filter { savedVectors[$0.key] != $0.value }
         let thumbnail = renderer.image(document, frame: document.activeRange.first).flatMap { image -> Data? in
             let scale = min(1, 640 / CGFloat(max(image.width, image.height)))
             let size = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
@@ -795,7 +855,8 @@ final class StudioModel {
         }
         canvasChanged()
         do {
-            try store.save(document, changed: changed, codecTag: renderer.codec.tag, thumbnail: thumbnail)
+            try store.save(document, changed: changed, vectors: vectors, codecTag: renderer.codec.tag, thumbnail: thumbnail)
+            savedVectors.merge(vectors) { $1 }
             saveState = .saved
         } catch {
             renderer.markUnsaved(changed.keys)

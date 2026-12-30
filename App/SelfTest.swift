@@ -146,6 +146,41 @@ enum SelfTest {
             }
             check("camera frames the subject", shot?.width == 300 && shot?.height == 200 && near(middle, green, 6), "\(middle)")
             m.editsCamera = false
+            m.removeCamera()
+
+            // Vector layer: a filled square becomes a circle further right over 4 frames.
+            m.go(to: 0)
+            m.addLayer(vector: true)
+            let vector = m.activeLayerID
+            m.color = RGBA(r: 1, g: 0, b: 1)
+            var box = VShape.shape(.rectangle, from: CGPoint(x: 20, y: 20), to: CGPoint(x: 80, y: 80), even: false)
+            box.stroke = .black
+            box.width = 6
+            m.addShape("Box", box)
+            check("vector line shows", near(px(20, 50), [0, 0, 0, 255]) && near(px(50, 50), white), "\(px(20, 50))")
+            m.fillShape(at: CGPoint(x: 50, y: 50), slack: 5)
+            let magenta = [255, 0, 255, 255]
+            check("vector fill", near(px(50, 50), magenta), "\(px(50, 50))")
+            m.changeHold(by: 2)
+            m.duplicateDrawing()
+            m.editArt("Slide") { $0.shapes[0] = $0.shapes[0].transformed(Affine(tx: 200)) }
+            check("editing a copy leaves the original", near(px(250, 50), magenta) && m.document.art(m.activeLayer!, at: 0)!.shapes[0].nodes[0].x == 20)
+            m.go(to: 0)
+            m.setMorph(.linear)
+            m.go(to: 2)
+            check("vector morph halfway", near(px(150, 50), magenta) && near(px(50, 50), white), "\(px(150, 50))")
+            m.undo()
+            check("undo removes the morph", near(px(50, 50), magenta))
+            m.redo()
+            let stroke = m.vectorStroke((0...40).map { VPoint(x: 300 + Double($0) * 5, y: 40, w: Double($0) / 40) }, brush: m.brush, scale: 1)
+            m.go(to: 0)
+            m.addShape("Taper", stroke)
+            check("tapered stroke", px(490, 40)[0] == 255 && px(490, 40)[1] < 60, "\(px(490, 40)), \(stroke.nodes.count) points")
+            m.undo()
+            let sharp = (0..<8).map { r.pixels(m.document, frame: $0) }
+            m.convertToPainted(vector)
+            check("painted copy matches the vectors", (0..<8).allSatisfy { r.pixels(m.document, frame: $0) == sharp[$0] })
+            m.undo()
 
             // Save and reopen.
             let frames = (0..<m.document.frameCount).map { r.pixels(m.document, frame: $0) }
@@ -165,12 +200,15 @@ enum SelfTest {
                         let asset = AVURLAsset(url: url)
                         let seconds = try await asset.load(.duration).seconds
                         let size = try await asset.loadTracks(withMediaType: .video)[0].load(.naturalSize)
-                        check("export \(format.rawValue)", abs(seconds - Double(expected) / 12) < 0.02 && size == CGSize(width: 150, height: 100), "\(seconds) s, \(size)")
+                        check("export \(format.rawValue)", abs(seconds - Double(expected) / 12) < 0.02 && size == CGSize(width: 300, height: 200), "\(seconds) s, \(size)")
                     case .gif, .apng, .still:
                         let source = CGImageSourceCreateWithURL(url as CFURL, nil)
                         let count = source.map { CGImageSourceGetCount($0) } ?? 0
                         let image = source.flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
-                        check("export \(format.rawValue)", count == (format == .still ? 1 : expected) && image?.width == 150, "\(count) frames, \(url.lastPathComponent)")
+                        check("export \(format.rawValue)", count == (format == .still ? 1 : expected) && image?.width == 300, "\(count) frames, \(url.lastPathComponent)")
+                    case .svg:
+                        let text = try String(contentsOf: url, encoding: .utf8)
+                        check("export svg", text.contains("<path"), "\(text.count) characters")
                     case .sequence:
                         let count = try FileManager.default.contentsOfDirectory(atPath: url.path).count
                         check("export sequence", count == m.document.frameCount * 2, "\(count) files")

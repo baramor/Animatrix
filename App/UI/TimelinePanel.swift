@@ -208,6 +208,7 @@ struct TimelineTracks: View {
             RoundedRectangle(cornerRadius: 2).fill(Theme.labels[min(layer.label, Theme.labels.count - 1)]).frame(width: 4, height: 24)
             Text(layer.name).font(.footnote.weight(isActive ? .semibold : .regular)).lineLimit(1)
             Spacer(minLength: 0)
+            if layer.isVector { Image(systemName: "square.on.circle").font(.caption2).foregroundStyle(Theme.dim).accessibilityLabel("Vector layer") }
             if layer.isLocked { Image(systemName: "lock.fill").font(.caption2).foregroundStyle(Theme.dim) }
             IconButton(title: layer.isVisible ? "Hide \(layer.name)" : "Show \(layer.name)", symbol: layer.isVisible ? "eye" : "eye.slash", size: 30) {
                 model.editLayer(layer.id, "Show or Hide Layer") { $0.isVisible.toggle() }
@@ -432,6 +433,12 @@ private struct ExposureBlock: View {
             }
             .clipShape(shape)
             .overlay(shape.strokeBorder(isActive ? Theme.accent : Theme.labels[min(layer.label, Theme.labels.count - 1)], lineWidth: isActive ? 2.5 : 1.5))
+            .overlay(alignment: .bottomTrailing) {
+                if exposure.morph != nil && cell * Double(length) > 24 {
+                    Image(systemName: "arrow.right").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.onAccent)
+                        .frame(width: 16, height: 14).background(Theme.accent, in: RoundedRectangle(cornerRadius: 3)).padding(3).padding(.trailing, isActive ? 6 : 0)
+                }
+            }
             .overlay(alignment: .trailing) { if isActive && !layer.isLocked { grip } }
             .frame(width: max(3, CGFloat(length) * cell - 2), height: TimelineTracks.row - 8)
             .padding(.vertical, 4).padding(.horizontal, 1)
