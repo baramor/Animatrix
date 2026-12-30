@@ -1,0 +1,658 @@
+import Observation
+import QuartzCore
+import SwiftUI
+
+enum Tool: Hashable, CaseIterable {
+    case brush, eraser, fill, eyedropper, lasso, line, rectangle, ellipse
+
+    var title: String {
+        switch self {
+        case .brush: return "Brush"
+        case .eraser: return "Eraser"
+        case .fill: return "Fill"
+        case .eyedropper: return "Eyedropper"
+        case .lasso: return "Lasso and transform"
+        case .line: return "Line"
+        case .rectangle: return "Rectangle"
+        case .ellipse: return "Ellipse"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .brush: return "paintbrush.pointed"
+        case .eraser: return "eraser"
+        case .fill: return "drop.fill"
+        case .eyedropper: return "eyedropper"
+        case .lasso: return "lasso"
+        case .line: return "line.diagonal"
+        case .rectangle: return "rectangle"
+        case .ellipse: return "circle"
+        }
+    }
+    var shortcut: KeyEquivalent {
+        switch self {
+        case .brush: return "b"
+        case .eraser: return "e"
+        case .fill: return "g"
+        case .eyedropper: return "i"
+        case .lasso: return "s"
+        case .line: return "l"
+        case .rectangle: return "r"
+        case .ellipse: return "o"
+        }
+    }
+    var shape: ShapeKind? {
+        switch self {
+        case .line: return .line
+        case .rectangle: return .rectangle
+        case .ellipse: return .ellipse
+        default: return nil
+        }
+    }
+}
+
+struct Selection {
+    var drawing: UUID
+    var layer: UUID
+    var bounds: CGRect
+    var transform = CGAffineTransform.identity
+}
+
+/// Everything about one open project. Views read it; the canvas draws from it.
+@MainActor
+@Observable
+final class StudioModel {
+    private(set) var document: AnimDocument
+    private(set) var currentFrame = 0
+    private(set) var activeLayerID: UUID
+
+    var tool: Tool = .brush { didSet { if oldValue != tool { toolChanged(from: oldValue) } } }
+    var color = RGBA(r: 0.11, g: 0.12, b: 0.15)
+    var brushes: [Brush] { didSet { Settings.save(brushes, "brushes") } }
+    var brushID: UUID { didSet { Settings.save(brushID, "brushID") } }
+    var eraser: Brush { didSet { Settings.save(eraser, "eraser") } }
+    var recentColors: [RGBA] { didSet { Settings.save(recentColors, "recentColors") } }
+    var swatches: [RGBA] { didSet { Settings.save(swatches, "swatches") } }
+
+    var onion: OnionSettings { didSet { Settings.save(onion, "onion"); canvasChanged() } }
+    var symmetry: Symmetry = .off { didSet { viewDirty = true } }
+    var gridSpacing = 0.0 { didSet { viewDirty = true } }
+    var fingerDraws: Bool { didSet { Settings.save(fingerDraws, "fingerDraws") } }
+    var evenShapes = false
+    var fillTolerance = 0.15
+    var fillUsesAllLayers = true
+    /// Frames each new drawing is held for.
+    var newDrawingLength: Int { didSet { Settings.save(newDrawingLength, "newDrawingLength") } }
+
+    private(set) var isPlaying = false
+    var loops = true
+    var speed = 1.0
+    private(set) var droppedFrames = 0
+
+    private(set) var selection: Selection?
+    private(set) var canUndo = false
+    private(set) var canRedo = false
+    private(set) var thumbnails: [UUID: UIImage] = [:]
+    private(set) var notice: String?
+    private(set) var saveState = SaveState.saved
+    private(set) var hasCopiedDrawing = false
+    var zoomPercent = 100
+
+    enum SaveState { case saved, waiting, saving, failed }
+
+    @ObservationIgnored let renderer: Renderer
+    @ObservationIgnored let store: ProjectStore
+    /// The canvas view redraws when either of these is set.
+    @ObservationIgnored var compositeDirty = true
+    @ObservationIgnored var viewDirty = true
+    @ObservationIgnored var fitCanvas: (() -> Void)?
+    @ObservationIgnored private var history = History()
+    @ObservationIgnored private var editStart: AnimDocument?
+    @ObservationIgnored private var copied: TileMap?
+    @ObservationIgnored private var clock: PlaybackClock?
+    @ObservationIgnored private var playStart = 0.0
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var noticeTask: Task<Void, Never>?
+    @ObservationIgnored private var paintColorNoted = false
+
+    init(loaded: ProjectStore.Loaded, store: ProjectStore) throws {
+        document = loaded.document
+        self.store = store
+        renderer = try Renderer(width: loaded.document.width, height: loaded.document.height, tiles: loaded.tiles)
+        activeLayerID = loaded.document.layers.last?.id ?? UUID()
+        brushes = Settings.load("brushes") ?? Brush.presets
+        brushID = Settings.load("brushID") ?? Brush.presets[1].id
+        eraser = Settings.load("eraser") ?? Brush.eraser
+        recentColors = Settings.load("recentColors") ?? []
+        swatches = Settings.load("swatches") ?? Settings.starterSwatches
+        onion = Settings.load("onion") ?? OnionSettings()
+        fingerDraws = Settings.load("fingerDraws") ?? true
+        newDrawingLength = Settings.load("newDrawingLength") ?? 2
+        refreshThumbnails(document.drawingIDs)
+        if loaded.lostDrawings > 0 {
+            show("\(loaded.lostDrawings) damaged drawing\(loaded.lostDrawings == 1 ? "" : "s") could not be read and will appear blank.")
+        } else if loaded.usedBackup {
+            show("The last save was interrupted, so this opened from the previous one.")
+        }
+    }
+
+    // MARK: Lookups
+
+    var activeLayerIndex: Int? { document.index(of: activeLayerID) }
+    var activeLayer: AnimLayer? { activeLayerIndex.map { document.layers[$0] } }
+    var activeExposure: Exposure? { activeLayer?.exposure(at: currentFrame) }
+    var isErasing: Bool { tool == .eraser }
+
+    /// The brush the current tool paints with. Setting it updates the saved preset.
+    var brush: Brush {
+        get { isErasing ? eraser : (brushes.first { $0.id == brushID } ?? brushes.first ?? Brush.presets[0]) }
+        set {
+            if isErasing { eraser = newValue } else if let i = brushes.firstIndex(where: { $0.id == newValue.id }) { brushes[i] = newValue }
+        }
+    }
+
+    func canvasChanged() { compositeDirty = true }
+
+    func show(_ message: String) {
+        notice = message
+        noticeTask?.cancel()
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3.5))
+            if !Task.isCancelled { self?.notice = nil }
+        }
+    }
+
+    // MARK: Editing and undo
+
+    /// Makes one undoable document change.
+    func edit(_ name: String, _ change: (inout AnimDocument) -> Void) {
+        finishSelection()
+        let before = editStart ?? document
+        editStart = nil
+        var after = document
+        change(&after)
+        record(name, before: before, after: after, patches: [])
+    }
+
+    /// For sliders: changes show at once, and the whole drag becomes one undo step.
+    func editLive(_ change: (inout AnimDocument) -> Void) {
+        if editStart == nil { editStart = document }
+        change(&document)
+        canvasChanged()
+    }
+
+    func endLiveEdit(_ name: String) {
+        guard let before = editStart else { return }
+        editStart = nil
+        record(name, before: before, after: document, patches: [])
+    }
+
+    private func record(_ name: String, before: AnimDocument, after: AnimDocument, patches: [PixelPatch]) {
+        guard before != after || !patches.isEmpty else { return }
+        document = after
+        history.push(UndoStep(name: name, documentBefore: before, documentAfter: after, patches: patches))
+        changed(patches.map(\.drawing))
+    }
+
+    private func changed(_ drawings: [UUID]) {
+        if document.index(of: activeLayerID) == nil { activeLayerID = document.layers.last?.id ?? UUID() }
+        canUndo = history.canUndo
+        canRedo = history.canRedo
+        currentFrame = max(0, currentFrame)
+        canvasChanged()
+        refreshThumbnails(Set(drawings))
+        scheduleSave()
+    }
+
+    func undo() {
+        if selection != nil { cancelSelection(); return }
+        stop()
+        guard let step = history.undo() else { return }
+        for p in step.patches.reversed() { renderer.apply(p, undo: true) }
+        document = step.documentBefore
+        changed(step.patches.map(\.drawing))
+    }
+
+    func redo() {
+        stop()
+        guard selection == nil, let step = history.redo() else { return }
+        for p in step.patches { renderer.apply(p, undo: false) }
+        document = step.documentAfter
+        changed(step.patches.map(\.drawing))
+    }
+
+    // MARK: Painting
+
+    /// Says why the active layer can't be painted on, if it can't.
+    func canPaint() -> Bool {
+        guard let layer = activeLayer else { show("Add a layer to draw on."); return false }
+        if layer.isLocked { show("“\(layer.name)” is locked."); return false }
+        if !layer.isVisible { show("“\(layer.name)” is hidden."); return false }
+        return true
+    }
+
+    var currentPaint: Paint {
+        let b = brush
+        let mode: Paint.Mode = isErasing ? .erase : (activeLayer?.alphaLock == true ? .paintInsideAlpha : .paint)
+        return Paint(color: color, opacity: b.opacity, wetEdge: b.wetEdge, mode: mode)
+    }
+
+    /// Runs a pixel change on the drawing under the playhead, creating the drawing if the cell is empty.
+    func paint(_ name: String, _ work: (UUID) -> PixelPatch?) {
+        guard let index = activeLayerIndex else { return }
+        let before = document
+        var after = document
+        let drawing: UUID
+        if let e = activeExposure {
+            drawing = e.drawing
+        } else {
+            drawing = UUID()
+            after.layers[index].addDrawing(drawing, at: currentFrame, length: newDrawingLength)
+        }
+        guard let patch = work(drawing) else { canvasChanged(); return }
+        if !isErasing { noteColor() }
+        record(name, before: before, after: after, patches: [patch])
+    }
+
+    private func noteColor() {
+        guard recentColors.first != color else { return }
+        recentColors.removeAll { $0 == color }
+        recentColors.insert(color, at: 0)
+        if recentColors.count > 14 { recentColors.removeLast(recentColors.count - 14) }
+    }
+
+    func fill(at p: CGPoint) {
+        guard canPaint(), let layer = activeLayer else { return }
+        let x = Int(p.x.rounded(.down)), y = Int(p.y.rounded(.down))
+        guard x >= 0, y >= 0, x < document.width, y < document.height else { return }
+        var seen = document
+        if !fillUsesAllLayers {
+            var only = layer
+            only.opacity = 1
+            only.blend = .normal
+            only.isClipped = false
+            seen.layers = [only]
+        }
+        let px = renderer.pixels(seen, frame: currentFrame, background: fillUsesAllLayers)
+        guard let area = FloodFill.mask(pixels: px, width: document.width, height: document.height, x: x, y: y, tolerance: fillTolerance, grow: 1) else { return }
+        let mode: Paint.Mode = layer.alphaLock ? .paintInsideAlpha : .paint
+        paint("Fill") { renderer.fill(mask: area.mask, bounds: area.bounds, drawing: $0, paint: Paint(color: color, opacity: 1, mode: mode)) }
+    }
+
+    func pickColor(at p: CGPoint) {
+        let x = Int(p.x.rounded(.down)), y = Int(p.y.rounded(.down))
+        guard x >= 0, y >= 0, x < document.width, y < document.height else { return }
+        let px = renderer.pixels(document, frame: currentFrame)
+        canvasChanged()
+        let i = (y * document.width + x) * 4
+        guard px[i + 3] > 0 else { return }
+        let a = Double(px[i + 3])
+        color = RGBA(r: min(1, Double(px[i]) / a), g: min(1, Double(px[i + 1]) / a), b: min(1, Double(px[i + 2]) / a))
+    }
+
+    // MARK: Selection
+
+    func select(_ path: CGPath) {
+        guard canPaint(), let e = activeExposure else { return }
+        guard let bounds = renderer.lift(path, from: e.drawing) else { show("Nothing drawn inside that loop."); return }
+        selection = Selection(drawing: e.drawing, layer: activeLayerID, bounds: bounds)
+        transformSelection { _ in }
+    }
+
+    func selectAll() {
+        select(CGPath(rect: CGRect(x: 0, y: 0, width: document.width, height: document.height), transform: nil))
+    }
+
+    func transformSelection(_ change: (inout CGAffineTransform) -> Void) {
+        guard var s = selection else { return }
+        change(&s.transform)
+        selection = s
+        renderer.previewTransform(s.transform, layer: s.layer)
+        canvasChanged()
+    }
+
+    /// Flips around the middle of the selection as it sits now.
+    func flipSelection(horizontal: Bool) {
+        guard let s = selection else { return }
+        let c = CGPoint(x: s.bounds.midX, y: s.bounds.midY).applying(s.transform)
+        transformSelection {
+            $0 = $0.concatenating(CGAffineTransform(translationX: -c.x, y: -c.y))
+                .concatenating(CGAffineTransform(scaleX: horizontal ? -1 : 1, y: horizontal ? 1 : -1))
+                .concatenating(CGAffineTransform(translationX: c.x, y: c.y))
+        }
+    }
+
+    func finishSelection() {
+        guard let s = selection else { return }
+        selection = nil
+        if s.transform.isIdentity { renderer.cancelTransform(); canvasChanged(); return }
+        guard let patch = renderer.commitTransform(s.transform, to: s.drawing) else { canvasChanged(); return }
+        record("Transform", before: document, after: document, patches: [patch])
+    }
+
+    func deleteSelection() {
+        guard let s = selection else { return }
+        selection = nil
+        guard let patch = renderer.commitTransform(nil, to: s.drawing) else { canvasChanged(); return }
+        record("Delete Selection", before: document, after: document, patches: [patch])
+    }
+
+    func cancelSelection() {
+        guard selection != nil else { return }
+        selection = nil
+        renderer.cancelTransform()
+        canvasChanged()
+    }
+
+    private func toolChanged(from old: Tool) {
+        if old == .lasso { finishSelection() }
+    }
+
+    // MARK: Moving through time
+
+    func go(to frame: Int) {
+        let frame = max(0, frame)
+        guard frame != currentFrame else { return }
+        finishSelection()
+        currentFrame = frame
+        canvasChanged()
+    }
+
+    func step(_ delta: Int) {
+        stop()
+        let count = document.frameCount
+        go(to: ((currentFrame + delta) % count + count) % count)
+    }
+
+    /// Jumps to the start of the next or previous drawing on the active layer.
+    func jump(_ direction: Int) {
+        stop()
+        guard let starts = activeLayer?.exposures.map(\.start) else { return }
+        if let f = direction > 0 ? starts.first(where: { $0 > currentFrame }) : starts.last(where: { $0 < currentFrame }) { go(to: f) }
+    }
+
+    func togglePlayback() { isPlaying ? stop() : play() }
+
+    private func play() {
+        finishSelection()
+        let range = document.activeRange
+        guard range.count > 1 else { show("Add another drawing to play."); return }
+        var needed: [UUID] = [], seen = Set<UUID>()
+        for frame in range.first...range.last {
+            for layer in document.layers where layer.isVisible {
+                if let d = layer.exposure(at: frame)?.drawing, seen.insert(d).inserted { needed.append(d) }
+            }
+        }
+        renderer.prewarm(needed)
+        let start = !loops && currentFrame >= range.last ? range.first : currentFrame
+        clock = PlaybackClock(range: range, startFrame: start, fps: Double(document.fps) * speed, loops: loops)
+        playStart = CACurrentMediaTime()
+        droppedFrames = 0
+        isPlaying = true
+        canvasChanged()
+    }
+
+    func stop() {
+        guard isPlaying else { return }
+        isPlaying = false
+        clock = nil
+        canvasChanged()
+    }
+
+    /// Called by the canvas on every screen refresh.
+    func tick() {
+        guard isPlaying, var c = clock else { return }
+        let frame = c.advance(to: CACurrentMediaTime() - playStart)
+        clock = c
+        if droppedFrames != c.dropped { droppedFrames = c.dropped }
+        guard let frame else { stop(); return }
+        if frame != currentFrame {
+            currentFrame = frame
+            canvasChanged()
+        }
+    }
+
+    // MARK: Drawings on the timeline
+
+    private func editActiveLayer(_ name: String, _ change: (inout AnimLayer) -> Void) {
+        stop()
+        guard let i = activeLayerIndex else { return }
+        if document.layers[i].isLocked { show("“\(document.layers[i].name)” is locked."); return }
+        edit(name) { change(&$0.layers[i]) }
+    }
+
+    func addDrawing() {
+        var start = currentFrame
+        editActiveLayer("Add Drawing") { start = $0.addDrawing(UUID(), at: currentFrame, length: newDrawingLength) }
+        go(to: start)
+    }
+
+    func duplicateDrawing() {
+        finishSelection()
+        guard let e = activeExposure else { return }
+        let copy = UUID()
+        var start = currentFrame
+        editActiveLayer("Duplicate Drawing") {
+            renderer.copyDrawing(from: e.drawing, to: copy)
+            start = $0.addDrawing(copy, at: currentFrame, length: e.length)
+        }
+        refreshThumbnails([copy])
+        go(to: start)
+    }
+
+    func copyDrawing() {
+        finishSelection()
+        guard let e = activeExposure else { return }
+        copied = renderer.tiles[e.drawing] ?? [:]
+        hasCopiedDrawing = true
+        show("Drawing copied.")
+    }
+
+    func pasteDrawing() {
+        guard let copied else { return }
+        let id = UUID()
+        var start = currentFrame
+        editActiveLayer("Paste Drawing") {
+            renderer.setTiles(copied, for: id)
+            start = $0.addDrawing(id, at: currentFrame, length: newDrawingLength)
+        }
+        refreshThumbnails([id])
+        go(to: start)
+    }
+
+    func deleteDrawing(leavingGap: Bool = false) {
+        finishSelection()
+        guard let e = activeExposure else { return }
+        editActiveLayer("Delete Drawing") { $0.removeExposure(e.id, closingGap: !leavingGap) }
+        if currentFrame >= document.frameCount { go(to: document.frameCount - 1) }
+    }
+
+    func splitHold() {
+        finishSelection()
+        guard let e = activeExposure, e.start < currentFrame else { show("Move the playhead inside a held drawing to split it."); return }
+        let copy = UUID()
+        editActiveLayer("Split Hold") {
+            renderer.copyDrawing(from: e.drawing, to: copy)
+            _ = $0.splitHold(at: currentFrame, newDrawing: copy)
+        }
+        refreshThumbnails([copy])
+    }
+
+    func changeHold(by delta: Int) {
+        guard let e = activeExposure else { return }
+        editActiveLayer("Change Hold") { $0.setLength(of: e.id, to: e.length + delta) }
+    }
+
+    func retime(_ n: Int) { editActiveLayer("Retime Layer") { $0.retime(framesPerDrawing: n) } }
+    func repeatCycle(_ n: Int) { editActiveLayer("Repeat Cycle") { $0.repeatCycle(times: n) } }
+
+    func resizeExposure(_ id: UUID, in layer: UUID, to length: Int) {
+        guard let i = document.index(of: layer), !document.layers[i].isLocked else { return }
+        edit("Change Hold") { $0.layers[i].setLength(of: id, to: length) }
+    }
+
+    func moveExposure(_ id: UUID, in layer: UUID, toFrame frame: Int) {
+        guard let i = document.index(of: layer), !document.layers[i].isLocked else { return }
+        edit("Move Drawing") { $0.layers[i].move(id, toFrame: max(0, frame)) }
+        if let e = document.layers[i].exposures.first(where: { $0.id == id }) { go(to: e.start) }
+    }
+
+    func setRangeStart() {
+        let last = max(currentFrame, document.activeRange.last)
+        edit("Set Playback Range") { $0.playbackRange = FrameRange(first: currentFrame, last: last) }
+    }
+    func setRangeEnd() {
+        let first = min(currentFrame, document.activeRange.first)
+        edit("Set Playback Range") { $0.playbackRange = FrameRange(first: first, last: currentFrame) }
+    }
+    func clearRange() { edit("Clear Playback Range") { $0.playbackRange = nil } }
+
+    // MARK: Layers
+
+    func activate(_ layer: UUID) {
+        guard layer != activeLayerID else { return }
+        finishSelection()
+        activeLayerID = layer
+        canvasChanged()
+    }
+
+    func addLayer() {
+        let at = (activeLayerIndex ?? document.layers.count - 1) + 1
+        let used = Set(document.layers.map(\.name))
+        let n = (1...).first { !used.contains("Layer \($0)") }!
+        let layer = AnimLayer(name: "Layer \(n)")
+        edit("Add Layer") { $0.layers.insert(layer, at: at) }
+        activeLayerID = layer.id
+        canvasChanged()
+    }
+
+    func duplicateLayer(_ id: UUID) {
+        finishSelection()
+        guard let i = document.index(of: id) else { return }
+        var copy = document.layers[i]
+        copy.id = UUID()
+        copy.name += " copy"
+        var ids: [UUID: UUID] = [:]
+        for n in copy.exposures.indices {
+            let old = copy.exposures[n].drawing
+            // Linked cycles stay linked to each other inside the copy.
+            let new = ids[old] ?? UUID()
+            if ids[old] == nil {
+                ids[old] = new
+                renderer.copyDrawing(from: old, to: new)
+            }
+            copy.exposures[n].id = UUID()
+            copy.exposures[n].drawing = new
+        }
+        edit("Duplicate Layer") { $0.layers.insert(copy, at: i + 1) }
+        refreshThumbnails(Set(ids.values))
+        activate(copy.id)
+    }
+
+    func deleteLayer(_ id: UUID) {
+        guard document.layers.count > 1 else { show("A film needs at least one layer."); return }
+        edit("Delete Layer") { $0.layers.removeAll { $0.id == id } }
+    }
+
+    /// Moves a layer up (+1) or down (-1) in the stack.
+    func moveLayer(_ id: UUID, by delta: Int) {
+        guard let i = document.index(of: id), document.layers.indices.contains(i + delta) else { return }
+        edit("Move Layer") { $0.layers.swapAt(i, i + delta) }
+    }
+
+    func editLayer(_ id: UUID, _ name: String, _ change: (inout AnimLayer) -> Void) {
+        guard let i = document.index(of: id) else { return }
+        edit(name) { change(&$0.layers[i]) }
+    }
+
+    func setOpacity(_ value: Double, of id: UUID) {
+        guard let i = document.index(of: id) else { return }
+        editLive { $0.layers[i].opacity = value }
+    }
+
+    // MARK: Brushes and swatches
+
+    func addBrushCopy() {
+        var b = brush
+        b.id = UUID()
+        b.name += " copy"
+        brushes.append(b)
+        brushID = b.id
+    }
+
+    func isPreset(_ b: Brush) -> Bool { b.id == eraser.id || Brush.presets.contains { $0.id == b.id } }
+
+    func resetBrush() {
+        if isErasing { eraser = Brush.eraser } else if let p = Brush.presets.first(where: { $0.id == brushID }) { brush = p }
+    }
+
+    func deleteBrush(_ id: UUID) {
+        brushes.removeAll { $0.id == id }
+        if brushID == id { brushID = brushes.first?.id ?? Brush.presets[0].id }
+    }
+
+    // MARK: Thumbnails and saving
+
+    private func refreshThumbnails(_ ids: Set<UUID>) {
+        let work = ids.map { ($0, renderer.tiles[$0] ?? [:]) }
+        let (w, h, codec) = (document.width, document.height, renderer.codec)
+        Task.detached(priority: .utility) { [weak self] in
+            for (id, tiles) in work {
+                let image = PixelImage.thumbnail(tiles, width: w, height: h, maxSide: 96, codec: codec).map { UIImage(cgImage: $0) }
+                await self?.setThumbnail(image, id)
+            }
+        }
+    }
+    private func setThumbnail(_ image: UIImage?, _ id: UUID) { thumbnails[id] = image }
+
+    /// Saves shortly after you stop working, so a crash loses seconds at most.
+    private func scheduleSave() {
+        document.modified = Date()
+        saveState = .waiting
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, !Task.isCancelled else { return }
+            // Saving takes a moment, so never interrupt playback for it.
+            if isPlaying { scheduleSave() } else { saveNow() }
+        }
+    }
+
+    func saveNow() {
+        saveTask?.cancel()
+        guard saveState != .saved else { return }
+        saveState = .saving
+        let changed = renderer.takeUnsaved()
+        let thumbnail = renderer.image(document, frame: document.activeRange.first).flatMap { image -> Data? in
+            let scale = min(1, 640 / CGFloat(max(image.width, image.height)))
+            let size = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            return UIGraphicsImageRenderer(size: size, format: format).pngData { _ in
+                UIImage(cgImage: image).draw(in: CGRect(origin: .zero, size: size))
+            }
+        }
+        canvasChanged()
+        do {
+            try store.save(document, changed: changed, codecTag: renderer.codec.tag, thumbnail: thumbnail)
+            saveState = .saved
+        } catch {
+            renderer.markUnsaved(changed.keys)
+            saveState = .failed
+            show("Could not save: \(error.localizedDescription)")
+        }
+    }
+}
+
+/// Small preferences kept between launches.
+enum Settings {
+    static func load<T: Decodable>(_ key: String) -> T? {
+        UserDefaults.standard.data(forKey: "studio." + key).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
+    }
+    static func save<T: Encodable>(_ value: T, _ key: String) {
+        UserDefaults.standard.set(try? JSONEncoder().encode(value), forKey: "studio." + key)
+    }
+
+    static let starterSwatches = ["1C1F26", "FFFFFF", "C8452F", "E88A3C", "F2C94C", "5E8C4A", "2F7F79", "3A6EA5",
+                                  "6B4E9B", "C7658B", "F1C9A5", "D49A6A", "8A5A3C", "4A3428", "8E969F", "CDD3D8"].compactMap { RGBA(hex: $0) }
+}

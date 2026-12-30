@@ -1,0 +1,64 @@
+name: Build Animatrix
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test the engine
+        run: swift test
+
+      - name: Generate Xcode project
+        run: |
+          which xcodegen || brew install xcodegen
+          xcodegen generate
+
+      - name: Build for iPad without signing
+        run: |
+          xcodebuild build -project Animatrix.xcodeproj -scheme Animatrix -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+
+      - name: Package the .ipa
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Animatrix.app Payload/
+          zip -qry Animatrix.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Animatrix-ipa
+          path: Animatrix.ipa
+          if-no-files-found: error
+
+      - name: Screenshot in the iPad simulator
+        continue-on-error: true
+        run: |
+          xcodebuild build -project Animatrix.xcodeproj -scheme Animatrix -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath simbuild CODE_SIGNING_ALLOWED=NO -quiet
+          id=$(xcrun simctl list devices available | grep 'iPad Pro' | head -1 | grep -oE '[0-9A-F-]{36}')
+          xcrun simctl boot "$id" && xcrun simctl bootstatus "$id"
+          xcrun simctl install "$id" simbuild/Build/Products/Debug-iphonesimulator/Animatrix.app
+          mkdir shots
+          xcrun simctl launch "$id" com.baramor.animatrix
+          sleep 15 && xcrun simctl io "$id" screenshot shots/gallery.png
+          xcrun simctl terminate "$id" com.baramor.animatrix
+          xcrun simctl launch "$id" com.baramor.animatrix -demo
+          sleep 30 && xcrun simctl io "$id" screenshot shots/studio.png
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: shots
+          if-no-files-found: ignore

@@ -1,0 +1,83 @@
+import SwiftUI
+
+@main
+struct AnimatrixApp: App {
+    var body: some Scene {
+        WindowGroup { RootView().preferredColorScheme(.dark) }
+    }
+}
+
+struct RootView: View {
+    private let store = ProjectStore(root: URL.documentsDirectory.appendingPathComponent("Films", isDirectory: true))
+    @State private var studio: StudioModel?
+    @State private var problem: String?
+
+    var body: some View {
+        ZStack {
+            if let studio {
+                StudioView(model: studio) { self.studio = nil }.transition(.opacity)
+            } else {
+                GalleryView(store: store, open: open).transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: studio == nil)
+        .alert("Couldn't Open Film", isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) {
+            Button("OK") {}
+        } message: { Text(problem ?? "") }
+        #if DEBUG
+        .task { if studio == nil, ProcessInfo.processInfo.arguments.contains("-demo") { openDemo() } }
+        #endif
+    }
+
+    private func open(_ film: AnimDocument) {
+        do {
+            let loaded = try store.load(film.id, codecTag: LZ4Codec().tag)
+            // Keep every file when the backup was used: the damaged save may have needed them.
+            if !loaded.usedBackup { store.removeUnusedDrawings(loaded.document) }
+            studio = try StudioModel(loaded: loaded, store: store)
+        } catch { problem = error.localizedDescription }
+    }
+
+    #if DEBUG
+    /// Draws a short bouncing ball with the real tools, for automated screenshots.
+    private func openDemo() {
+        let film = AnimDocument.new(name: "Bouncing ball", width: 1920, height: 1080, fps: 24)
+        do { try store.save(film, changed: [:], codecTag: LZ4Codec().tag) } catch { problem = error.localizedDescription; return }
+        open(film)
+        guard let m = studio else { return }
+        let r = m.renderer
+        for i in 0..<8 {
+            if i > 0 { m.addDrawing() }
+            let t = Double(i) / 7, y = 860 - abs(sin(t * .pi * 1.5)) * 600, x = 300 + t * 1300
+            m.brushID = Brush.presets[1].id
+            m.color = RGBA(r: 0.11, g: 0.12, b: 0.15)
+            m.paint("Ball") { id in
+                r.beginStroke()
+                r.add(ShapeKind.ellipse.stamps(from: CGPoint(x: x - 110, y: y - 110), to: CGPoint(x: x + 110, y: y + 110), even: false, brush: m.brush), brush: m.brush)
+                return r.commitStroke(to: id, paint: m.currentPaint)
+            }
+            m.color = RGBA(hex: "E88A3C")!
+            m.fill(at: CGPoint(x: x, y: y))
+        }
+        m.addLayer()
+        m.go(to: 0)
+        for (n, brush) in Brush.presets.dropLast().enumerated() {
+            m.brushID = brush.id
+            m.color = Settings.starterSwatches[(n + 2) % 8]
+            m.paint("Sample") { id in
+                r.beginStroke()
+                var b = StrokeBuilder(brush: brush)
+                var stamps: [Stamp] = []
+                for k in 0...40 {
+                    let u = Double(k) / 40
+                    stamps += b.add(StrokeSample(position: CGPoint(x: 900 + u * 800, y: 90 + Double(n) * 62 + sin(u * 9) * 14), pressure: 0.15 + 0.85 * sin(u * .pi)))
+                }
+                r.add(stamps + b.finish(), brush: brush)
+                return r.commitStroke(to: id, paint: m.currentPaint)
+            }
+        }
+        m.activate(m.document.layers[0].id)
+        m.go(to: 6)
+    }
+    #endif
+}

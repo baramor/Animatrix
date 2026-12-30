@@ -1,0 +1,614 @@
+import CoreGraphics
+import Foundation
+import Metal
+import os
+import QuartzCore
+import simd
+
+// These mirror the structs in Shaders.metal.
+private struct BrushUniforms {
+    var canvas: SIMD2<Float>
+    var hardness: Float, roundness: Float, grain: Float, grainScale: Float, pixel: Float, pad: Float = 0
+}
+private struct PaintUniforms {
+    var color: SIMD4<Float>
+    var opacity: Float, wetEdge: Float, pad0: Float = 0, pad1: Float = 0
+}
+private struct LayerUniforms {
+    var tint = SIMD4<Float>(repeating: 0)
+    var opacity: Float = 1
+    var blend: Int32 = 0
+    var clipped: Int32 = 0
+    var pad: Int32 = 0
+}
+private struct PlaceUniforms {
+    var xAxis: SIMD4<Float>, yAxis: SIMD4<Float>, origin: SIMD4<Float>, canvas: SIMD4<Float>
+}
+private struct DisplayUniforms {
+    var xAxis: SIMD4<Float>, yAxis: SIMD4<Float>, origin: SIMD4<Float>
+    var canvas: SIMD4<Float>, flags: SIMD4<Float>, surround: SIMD4<Float>
+}
+
+/// How a stroke or fill meets the drawing underneath.
+struct Paint {
+    enum Mode { case paint, erase, paintInsideAlpha }
+    var color: RGBA
+    var opacity: Double
+    var wetEdge: Double = 0
+    var mode: Mode
+}
+
+struct DisplayOptions {
+    var gridSpacing: Double = 0
+    var symmetry: Symmetry = .off
+    var transparent = false
+}
+
+/// Owns the pixels: compressed tiles for every drawing, GPU textures for the
+/// recently used ones, and all Metal work.
+@MainActor
+final class Renderer {
+    enum SetupError: LocalizedError {
+        case unavailable(String)
+        var errorDescription: String? {
+            if case .unavailable(let what) = self { return "The graphics engine could not start (\(what))." }
+            return nil
+        }
+    }
+
+    let device: MTLDevice
+    let width: Int
+    let height: Int
+    let codec = LZ4Codec()
+    private(set) var tiles: [UUID: TileMap]
+    /// Drawings changed since the last save.
+    private(set) var unsaved: Set<UUID> = []
+
+    private let queue: MTLCommandQueue
+    private let stampPipeline: MTLRenderPipelineState
+    private let paintPipelines: [Paint.Mode: MTLRenderPipelineState]
+    private let placePipeline: MTLRenderPipelineState
+    private let displayPipeline: MTLRenderPipelineState
+    private let compositePipeline: MTLComputePipelineState
+    private let liftPipeline: MTLComputePipelineState
+
+    private struct Cached { var texture: MTLTexture; var used: Int }
+    private var cache: [UUID: Cached] = [:]
+    private var useCounter = 0
+    private let cacheCapacity: Int
+
+    private let ping: MTLTexture
+    private let pong: MTLTexture
+    private(set) var strokeMask: MTLTexture
+    private var strokeBounds = CGRect.null
+    /// Stands in for the active drawing while a stroke or transform is under way.
+    private let live: MTLTexture
+    private var liveLayer: UUID?
+    private var lifted: MTLTexture?
+    private var liftedRest: MTLTexture?
+    private let zeroTile = [UInt8](repeating: 0, count: TileGrid.side * TileGrid.side * 4)
+
+    init(width: Int, height: Int, tiles: [UUID: TileMap]) throws {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(), let library = device.makeDefaultLibrary() else {
+            throw SetupError.unavailable("no Metal device")
+        }
+        self.device = device
+        self.queue = queue
+        self.width = width
+        self.height = height
+        self.tiles = tiles
+
+        func function(_ name: String) throws -> MTLFunction {
+            guard let f = library.makeFunction(name: name) else { throw SetupError.unavailable("missing \(name)") }
+            return f
+        }
+        func pipeline(_ vertex: String, _ fragment: String, _ format: MTLPixelFormat,
+                      blend: ((MTLRenderPipelineColorAttachmentDescriptor) -> Void)? = nil) throws -> MTLRenderPipelineState {
+            let d = MTLRenderPipelineDescriptor()
+            d.vertexFunction = try function(vertex)
+            d.fragmentFunction = try function(fragment)
+            let c = d.colorAttachments[0]!
+            c.pixelFormat = format
+            if let blend {
+                c.isBlendingEnabled = true
+                blend(c)
+            }
+            return try device.makeRenderPipelineState(descriptor: d)
+        }
+        let over: (MTLRenderPipelineColorAttachmentDescriptor) -> Void = {
+            $0.sourceRGBBlendFactor = .one
+            $0.sourceAlphaBlendFactor = .one
+            $0.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            $0.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        }
+        stampPipeline = try pipeline("stampVertex", "stampFragment", .r16Float, blend: over)
+        placePipeline = try pipeline("placeVertex", "placeFragment", .rgba8Unorm, blend: over)
+        displayPipeline = try pipeline("fullVertex", "displayFragment", .bgra8Unorm)
+        paintPipelines = [
+            .paint: try pipeline("fullVertex", "paintFragment", .rgba8Unorm, blend: over),
+            .erase: try pipeline("fullVertex", "paintFragment", .rgba8Unorm) {
+                $0.sourceRGBBlendFactor = .zero
+                $0.sourceAlphaBlendFactor = .zero
+                $0.destinationRGBBlendFactor = .oneMinusSourceAlpha
+                $0.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            },
+            .paintInsideAlpha: try pipeline("fullVertex", "paintFragment", .rgba8Unorm) {
+                $0.sourceRGBBlendFactor = .destinationAlpha
+                $0.sourceAlphaBlendFactor = .zero
+                $0.destinationRGBBlendFactor = .oneMinusSourceAlpha
+                $0.destinationAlphaBlendFactor = .one
+            },
+        ]
+        compositePipeline = try device.makeComputePipelineState(function: function("compositeLayer"))
+        liftPipeline = try device.makeComputePipelineState(function: function("liftSelection"))
+
+        func texture(_ format: MTLPixelFormat) throws -> MTLTexture {
+            guard let t = Renderer.makeTexture(device, width, height, format) else { throw SetupError.unavailable("not enough memory") }
+            return t
+        }
+        ping = try texture(.rgba8Unorm)
+        pong = try texture(.rgba8Unorm)
+        live = try texture(.rgba8Unorm)
+        strokeMask = try texture(.r16Float)
+
+        // Leave most memory alone: iPadOS closes apps that take too much.
+        #if targetEnvironment(simulator)
+        let available = 1_500_000_000
+        #else
+        let available = Int(os_proc_available_memory())
+        #endif
+        cacheCapacity = max(8, min(available / 3, 2_000_000_000) / (width * height * 4))
+    }
+
+    private static func makeTexture(_ device: MTLDevice, _ w: Int, _ h: Int, _ format: MTLPixelFormat) -> MTLTexture? {
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: w, height: h, mipmapped: false)
+        d.usage = [.shaderRead, .shaderWrite, .renderTarget]
+        d.storageMode = .shared
+        return device.makeTexture(descriptor: d)
+    }
+
+    // MARK: Drawings
+
+    func isEmpty(_ drawing: UUID) -> Bool { tiles[drawing]?.isEmpty ?? true }
+
+    func takeUnsaved() -> [UUID: TileMap] {
+        defer { unsaved.removeAll() }
+        return Dictionary(uniqueKeysWithValues: unsaved.map { ($0, tiles[$0] ?? [:]) })
+    }
+    /// Puts drawings back in line after a failed save.
+    func markUnsaved(_ ids: some Sequence<UUID>) { unsaved.formUnion(ids) }
+
+    /// Tiles are immutable, so a copy costs nothing until one side changes.
+    func copyDrawing(from source: UUID, to target: UUID) { setTiles(tiles[source] ?? [:], for: target) }
+
+    func setTiles(_ map: TileMap, for drawing: UUID) {
+        tiles[drawing] = map
+        cache[drawing] = nil
+        unsaved.insert(drawing)
+    }
+
+    func trimCache() {
+        for (id, _) in cache.sorted(by: { $0.value.used < $1.value.used }).prefix(cache.count * 3 / 4) { cache[id] = nil }
+    }
+
+    /// nil when nothing has been drawn.
+    private func texture(for drawing: UUID) -> MTLTexture? {
+        useCounter += 1
+        if cache[drawing] != nil {
+            cache[drawing]!.used = useCounter
+            return cache[drawing]!.texture
+        }
+        guard let map = tiles[drawing], !map.isEmpty else { return nil }
+        return load(map, as: drawing)
+    }
+
+    private func load(_ map: TileMap, as drawing: UUID) -> MTLTexture? {
+        while cache.count >= cacheCapacity, let oldest = cache.min(by: { $0.value.used < $1.value.used })?.key { cache[oldest] = nil }
+        guard let t = Self.makeTexture(device, width, height, .rgba8Unorm) else { return nil }
+        for key in TileGrid.keys(in: canvasRect, width: width, height: height) { upload(map[key], key, to: t) }
+        useCounter += 1
+        cache[drawing] = Cached(texture: t, used: useCounter)
+        return t
+    }
+
+    /// Loads drawings ahead of playback, as far as memory allows.
+    func prewarm(_ drawings: [UUID]) {
+        for id in drawings.prefix(max(0, cacheCapacity - 4)) { _ = texture(for: id) }
+    }
+
+    private var canvasRect: CGRect { CGRect(x: 0, y: 0, width: width, height: height) }
+
+    private func region(_ key: TileKey) -> (MTLRegion, Int, Int) {
+        let s = TileGrid.size(of: key, width: width, height: height)
+        return (MTLRegionMake2D(key.x * TileGrid.side, key.y * TileGrid.side, s.w, s.h), s.w * 4, s.w * s.h * 4)
+    }
+
+    private func upload(_ packed: Data?, _ key: TileKey, to t: MTLTexture) {
+        let (region, row, bytes) = region(key)
+        if let packed, let raw = codec.unpack(packed, size: bytes) {
+            raw.withUnsafeBytes { t.replace(region: region, mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: row) }
+        } else {
+            zeroTile.withUnsafeBytes { t.replace(region: region, mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: row) }
+        }
+    }
+
+    private func download(_ key: TileKey, from t: MTLTexture) -> Data? {
+        let (region, row, bytes) = region(key)
+        var raw = Data(count: bytes)
+        raw.withUnsafeMutableBytes { t.getBytes($0.baseAddress!, bytesPerRow: row, from: region, mipmapLevel: 0) }
+        let blank = raw.withUnsafeBytes { p in p.bindMemory(to: UInt32.self).allSatisfy { $0 == 0 } }
+        return blank ? nil : codec.pack(raw)
+    }
+
+    /// Reads changed tiles back from the GPU and records what they were before.
+    private func recordChange(_ drawing: UUID, in t: MTLTexture, rect: CGRect) -> PixelPatch? {
+        var patch = PixelPatch(drawing: drawing, before: [:], after: [:])
+        var map = tiles[drawing] ?? [:]
+        for key in TileGrid.keys(in: rect, width: width, height: height) {
+            let old = map[key], new = download(key, from: t)
+            guard old != new else { continue }
+            patch.before.updateValue(old, forKey: key)
+            patch.after.updateValue(new, forKey: key)
+            map[key] = new
+        }
+        guard !patch.after.isEmpty else { return nil }
+        tiles[drawing] = map
+        unsaved.insert(drawing)
+        return patch
+    }
+
+    func apply(_ patch: PixelPatch, undo: Bool) {
+        let source = undo ? patch.before : patch.after
+        for (key, value) in source {
+            tiles[patch.drawing, default: [:]][key] = value
+            if let t = cache[patch.drawing]?.texture { upload(value, key, to: t) }
+        }
+        unsaved.insert(patch.drawing)
+    }
+
+    // MARK: Strokes
+
+    func beginStroke() {
+        strokeBounds = .null
+        let pass = MTLRenderPassDescriptor()
+        clear(pass, strokeMask)
+        run { $0.makeRenderCommandEncoder(descriptor: pass)?.endEncoding() }
+    }
+
+    func add(_ stamps: [Stamp], brush: Brush) {
+        guard !stamps.isEmpty else { return }
+        let data = stamps.map { s -> (SIMD4<Float>, SIMD4<Float>) in
+            let r = s.size / 2 + 2
+            strokeBounds = strokeBounds.union(CGRect(x: s.x - r * 1.42, y: s.y - r * 1.42, width: r * 2.84, height: r * 2.84))
+            return (SIMD4(Float(s.x), Float(s.y), Float(s.size), Float(s.angle)), SIMD4(Float(s.flow), 0, 0, 0))
+        }
+        guard let buffer = data.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { return }
+        var u = BrushUniforms(canvas: SIMD2(Float(width), Float(height)), hardness: Float(brush.hardness), roundness: Float(brush.roundness),
+                              grain: Float(brush.grain), grainScale: Float(brush.grainScale), pixel: brush.isPixel ? 1 : 0)
+        let pass = MTLRenderPassDescriptor()
+        keep(pass, strokeMask)
+        run { commands in
+            guard let e = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
+            e.setRenderPipelineState(stampPipeline)
+            e.setVertexBuffer(buffer, offset: 0, index: 0)
+            e.setVertexBytes(&u, length: MemoryLayout<BrushUniforms>.stride, index: 1)
+            e.setFragmentBytes(&u, length: MemoryLayout<BrushUniforms>.stride, index: 1)
+            e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: stamps.count)
+            e.endEncoding()
+        }
+    }
+
+    /// Shows the unfinished stroke on its layer without touching the drawing.
+    func previewStroke(on drawing: UUID?, layer: UUID, paint: Paint) {
+        let base = drawing.flatMap { texture(for: $0) }
+        run { commands in
+            fill(live, from: base, commands)
+            encode(paint, mask: strokeMask, into: live, commands)
+        }
+        liveLayer = layer
+    }
+
+    func endPreview() { liveLayer = nil }
+
+    func commitStroke(to drawing: UUID, paint: Paint) -> PixelPatch? {
+        defer { endPreview() }
+        guard !strokeBounds.isNull else { return nil }
+        return commit(paint, mask: strokeMask, rect: strokeBounds, to: drawing)
+    }
+
+    /// Paints through a mask of `width * height` bytes, as used by the fill tool.
+    func fill(mask: [UInt8], bounds: CGRect, drawing: UUID, paint: Paint) -> PixelPatch? {
+        guard let t = maskTexture(mask) else { return nil }
+        return commit(paint, mask: t, rect: bounds, to: drawing)
+    }
+
+    private func maskTexture(_ bytes: [UInt8]) -> MTLTexture? {
+        guard bytes.count == width * height, let t = Self.makeTexture(device, width, height, .r8Unorm) else { return nil }
+        bytes.withUnsafeBytes { t.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: width) }
+        return t
+    }
+
+    private func commit(_ paint: Paint, mask: MTLTexture, rect: CGRect, to drawing: UUID) -> PixelPatch? {
+        guard let t = texture(for: drawing) ?? load([:], as: drawing) else { return nil }
+        run(wait: true) { encode(paint, mask: mask, into: t, $0) }
+        return recordChange(drawing, in: t, rect: rect)
+    }
+
+    private func encode(_ paint: Paint, mask: MTLTexture, into target: MTLTexture, _ commands: MTLCommandBuffer) {
+        let pass = MTLRenderPassDescriptor()
+        keep(pass, target)
+        guard let e = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
+        var u = PaintUniforms(color: SIMD4(Float(paint.color.r), Float(paint.color.g), Float(paint.color.b), 1),
+                              opacity: Float(paint.opacity), wetEdge: Float(paint.wetEdge))
+        e.setRenderPipelineState(paintPipelines[paint.mode]!)
+        e.setFragmentBytes(&u, length: MemoryLayout<PaintUniforms>.stride, index: 0)
+        e.setFragmentTexture(mask, index: 0)
+        e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        e.endEncoding()
+    }
+
+    // MARK: Lasso and transform
+
+    /// Lifts the area inside `path`. Returns the bounds of the lifted area, or nil if it holds no paint.
+    func lift(_ path: CGPath, from drawing: UUID) -> CGRect? {
+        guard let source = texture(for: drawing) else { return nil }
+        var bytes = [UInt8](repeating: 0, count: width * height)
+        let drawn: Bool = bytes.withUnsafeMutableBytes { p in
+            guard let c = CGContext(data: p.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            c.translateBy(x: 0, y: CGFloat(height))
+            c.scaleBy(x: 1, y: -1)
+            c.setFillColor(gray: 1, alpha: 1)
+            c.addPath(path)
+            c.fillPath()
+            return true
+        }
+        guard drawn, let mask = maskTexture(bytes),
+              let up = Self.makeTexture(device, width, height, .rgba8Unorm),
+              let rest = Self.makeTexture(device, width, height, .rgba8Unorm) else { return nil }
+        run(wait: true) { compute($0, liftPipeline, [source, mask, up, rest]) { _ in } }
+        guard let bounds = paintBounds(of: up, near: path.boundingBox) else { return nil }
+        lifted = up
+        liftedRest = rest
+        return bounds
+    }
+
+    private func paintBounds(of t: MTLTexture, near rect: CGRect) -> CGRect? {
+        let r = rect.insetBy(dx: -1, dy: -1).integral.intersection(canvasRect)
+        guard !r.isNull, r.width >= 1, r.height >= 1 else { return nil }
+        let w = Int(r.width), h = Int(r.height)
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        px.withUnsafeMutableBytes { t.getBytes($0.baseAddress!, bytesPerRow: w * 4, from: MTLRegionMake2D(Int(r.minX), Int(r.minY), w, h), mipmapLevel: 0) }
+        var x0 = w, x1 = -1, y0 = h, y1 = -1
+        for y in 0..<h {
+            for x in 0..<w where px[(y * w + x) * 4 + 3] != 0 {
+                x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = max(y1, y)
+            }
+        }
+        guard x1 >= 0 else { return nil }
+        return CGRect(x: r.minX + CGFloat(x0), y: r.minY + CGFloat(y0), width: CGFloat(x1 - x0 + 1), height: CGFloat(y1 - y0 + 1))
+    }
+
+    func previewTransform(_ transform: CGAffineTransform, layer: UUID) {
+        run { place(transform, into: live, $0) }
+        liveLayer = layer
+    }
+
+    /// Passing nil deletes the lifted area.
+    func commitTransform(_ transform: CGAffineTransform?, to drawing: UUID) -> PixelPatch? {
+        defer { cancelTransform() }
+        guard lifted != nil, let t = texture(for: drawing) else { return nil }
+        run(wait: true) { place(transform, into: t, $0) }
+        return recordChange(drawing, in: t, rect: canvasRect)
+    }
+
+    func cancelTransform() {
+        lifted = nil
+        liftedRest = nil
+        endPreview()
+    }
+
+    private func place(_ transform: CGAffineTransform?, into target: MTLTexture, _ commands: MTLCommandBuffer) {
+        guard let lifted, let liftedRest else { return }
+        fill(target, from: liftedRest, commands)
+        guard let m = transform else { return }
+        let pass = MTLRenderPassDescriptor()
+        keep(pass, target)
+        guard let e = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
+        // A plain move by whole pixels must not blur the line.
+        let isShift = m.a == 1 && m.d == 1 && m.b == 0 && m.c == 0
+        let tx = isShift ? m.tx.rounded() : m.tx, ty = isShift ? m.ty.rounded() : m.ty
+        var u = PlaceUniforms(xAxis: SIMD4(Float(m.a), Float(m.b), 0, 0), yAxis: SIMD4(Float(m.c), Float(m.d), 0, 0),
+                              origin: SIMD4(Float(tx), Float(ty), 0, 0), canvas: SIMD4(Float(width), Float(height), isShift ? 1 : 0, 0))
+        e.setRenderPipelineState(placePipeline)
+        e.setVertexBytes(&u, length: MemoryLayout<PlaceUniforms>.stride, index: 0)
+        e.setFragmentBytes(&u, length: MemoryLayout<PlaceUniforms>.stride, index: 0)
+        e.setFragmentTexture(lifted, index: 0)
+        e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        e.endEncoding()
+    }
+
+    // MARK: Compositing
+
+    /// Draws every visible layer at `frame`. Onion skins go just under the active layer.
+    @discardableResult
+    func composite(_ doc: AnimDocument, frame: Int, activeLayer: UUID? = nil, onion: OnionSettings? = nil,
+                   background: Bool = true, wait: Bool = false) -> MTLTexture {
+        var target = ping, spare = pong
+        run(wait: wait) { commands in
+            let pass = MTLRenderPassDescriptor()
+            clear(pass, target)
+            if background && !doc.transparentBackground {
+                let b = doc.background
+                pass.colorAttachments[0].clearColor = MTLClearColor(red: b.r, green: b.g, blue: b.b, alpha: 1)
+            }
+            commands.makeRenderCommandEncoder(descriptor: pass)?.endEncoding()
+
+            func blend(_ source: MTLTexture, clip: MTLTexture?, _ uniforms: LayerUniforms) {
+                var u = uniforms
+                compute(commands, compositePipeline, [target, source, clip ?? source, spare]) {
+                    $0.setBytes(&u, length: MemoryLayout<LayerUniforms>.stride, index: 0)
+                }
+                swap(&target, &spare)
+            }
+
+            for (i, layer) in doc.layers.enumerated() {
+                if let onion, onion.isOn, layer.id == activeLayer, layer.isVisible {
+                    let near = layer.neighbors(of: frame, before: onion.showPrevious ? onion.previousCount : 0, after: onion.showNext ? onion.nextCount : 0)
+                    for (ids, color) in [(near.previous, onion.previousColor), (near.next, onion.nextColor)] {
+                        for (step, id) in ids.enumerated().reversed() {
+                            guard let t = texture(for: id) else { continue }
+                            blend(t, clip: nil, LayerUniforms(tint: SIMD4(Float(color.r), Float(color.g), Float(color.b), 0.85),
+                                                              opacity: Float(onion.opacity(step: step, of: ids.count))))
+                        }
+                    }
+                }
+                guard layer.isVisible, layer.opacity > 0, let source = shownTexture(layer, frame) else { continue }
+                var u = LayerUniforms(opacity: Float(layer.opacity), blend: Int32(layer.blend.rawValue))
+                var clip: MTLTexture?
+                if let base = doc.clipBase(of: i) {
+                    guard doc.layers[base].isVisible, let t = shownTexture(doc.layers[base], frame) else { continue }
+                    clip = t
+                    u.clipped = 1
+                }
+                blend(source, clip: clip, u)
+            }
+        }
+        return target
+    }
+
+    private func shownTexture(_ layer: AnimLayer, _ frame: Int) -> MTLTexture? {
+        if layer.id == liveLayer { return live }
+        return layer.exposure(at: frame).flatMap { texture(for: $0.drawing) }
+    }
+
+    /// All pixels of a finished composite, RGBA with premultiplied alpha.
+    func pixels(_ doc: AnimDocument, frame: Int, background: Bool = true) -> [UInt8] {
+        let t = composite(doc, frame: frame, background: background, wait: true)
+        var px = [UInt8](repeating: 0, count: width * height * 4)
+        px.withUnsafeMutableBytes { t.getBytes($0.baseAddress!, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0) }
+        return px
+    }
+
+    func image(_ doc: AnimDocument, frame: Int, background: Bool = true) -> CGImage? {
+        PixelImage.make(Data(pixels(doc, frame: frame, background: background)), width: width, height: height)
+    }
+
+    /// `transform` maps canvas pixels to screen pixels.
+    func display(_ source: MTLTexture, in layer: CAMetalLayer, transform: CGAffineTransform, options: DisplayOptions) {
+        guard let drawable = layer.nextDrawable() else { return }
+        let m = transform.inverted()
+        let scale = hypot(transform.a, transform.b)
+        var u = DisplayUniforms(
+            xAxis: SIMD4(Float(m.a), Float(m.b), 0, 0), yAxis: SIMD4(Float(m.c), Float(m.d), 0, 0), origin: SIMD4(Float(m.tx), Float(m.ty), 0, 0),
+            canvas: SIMD4(Float(width), Float(height), Float(scale), Float(options.gridSpacing)),
+            flags: SIMD4(options.transparent ? 1 : 0, Float(options.symmetry.rawValue), 0, 0),
+            surround: SIMD4(0.075, 0.078, 0.086, 1))
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = drawable.texture
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        run { commands in
+            guard let e = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
+            e.setRenderPipelineState(displayPipeline)
+            e.setFragmentBytes(&u, length: MemoryLayout<DisplayUniforms>.stride, index: 0)
+            e.setFragmentTexture(source, index: 0)
+            e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            e.endEncoding()
+            commands.present(drawable)
+        }
+    }
+
+    // MARK: Metal helpers
+
+    private func run(wait: Bool = false, _ body: (MTLCommandBuffer) -> Void) {
+        guard let commands = queue.makeCommandBuffer() else { return }
+        body(commands)
+        commands.commit()
+        if wait { commands.waitUntilCompleted() }
+    }
+
+    private func clear(_ pass: MTLRenderPassDescriptor, _ t: MTLTexture) {
+        pass.colorAttachments[0].texture = t
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        pass.colorAttachments[0].storeAction = .store
+    }
+
+    private func keep(_ pass: MTLRenderPassDescriptor, _ t: MTLTexture) {
+        pass.colorAttachments[0].texture = t
+        pass.colorAttachments[0].loadAction = .load
+        pass.colorAttachments[0].storeAction = .store
+    }
+
+    private func fill(_ target: MTLTexture, from source: MTLTexture?, _ commands: MTLCommandBuffer) {
+        if let source {
+            let e = commands.makeBlitCommandEncoder()
+            e?.copy(from: source, to: target)
+            e?.endEncoding()
+        } else {
+            let pass = MTLRenderPassDescriptor()
+            clear(pass, target)
+            commands.makeRenderCommandEncoder(descriptor: pass)?.endEncoding()
+        }
+    }
+
+    private func compute(_ commands: MTLCommandBuffer, _ pipeline: MTLComputePipelineState, _ textures: [MTLTexture],
+                         _ configure: (MTLComputeCommandEncoder) -> Void) {
+        guard let e = commands.makeComputeCommandEncoder() else { return }
+        e.setComputePipelineState(pipeline)
+        for (i, t) in textures.enumerated() { e.setTexture(t, index: i) }
+        configure(e)
+        let w = pipeline.threadExecutionWidth
+        let h = max(1, pipeline.maxTotalThreadsPerThreadgroup / w)
+        e.dispatchThreadgroups(MTLSize(width: (width + w - 1) / w, height: (height + h - 1) / h, depth: 1),
+                               threadsPerThreadgroup: MTLSize(width: w, height: h, depth: 1))
+        e.endEncoding()
+    }
+}
+
+enum PixelImage {
+    static let space = CGColorSpace(name: CGColorSpace.sRGB)!
+
+    static func make(_ rgba: Data, width: Int, height: Int) -> CGImage? {
+        guard let provider = CGDataProvider(data: rgba as CFData) else { return nil }
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: space,
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }
+
+    /// A small picture of one drawing, made from its tiles without using the GPU.
+    static func thumbnail(_ tiles: TileMap, width: Int, height: Int, maxSide: Int, codec: LZ4Codec) -> CGImage? {
+        guard !tiles.isEmpty else { return nil }
+        let step = max(1, max(width, height) / maxSide)
+        let w = max(1, width / step), h = max(1, height / step)
+        var sum = [Int32](repeating: 0, count: w * h * 4)
+        // Sample a few pixels per cell so thin lines still show.
+        let stride = max(1, step / 4)
+        for (key, packed) in tiles {
+            let s = TileGrid.size(of: key, width: width, height: height)
+            guard s.w > 0, s.h > 0, let raw = codec.unpack(packed, size: s.w * s.h * 4) else { continue }
+            raw.withUnsafeBytes { p in
+                for y in Swift.stride(from: 0, to: s.h, by: stride) {
+                    let ty = (key.y * TileGrid.side + y) / step
+                    guard ty < h else { continue }
+                    for x in Swift.stride(from: 0, to: s.w, by: stride) {
+                        let tx = (key.x * TileGrid.side + x) / step
+                        guard tx < w else { continue }
+                        let from = (y * s.w + x) * 4, to = (ty * w + tx) * 4
+                        for c in 0..<4 { sum[to + c] += Int32(p[from + c]) }
+                    }
+                }
+            }
+        }
+        let samples = Int32(max(1, (step / stride) * (step / stride)))
+        var out = Data(count: w * h * 4)
+        for i in 0..<w * h {
+            // Boost faint coverage; keep color no greater than alpha.
+            let a = min(255, sum[i * 4 + 3] * 2 / samples)
+            for c in 0..<3 { out[i * 4 + c] = UInt8(min(a, sum[i * 4 + c] * 2 / samples)) }
+            out[i * 4 + 3] = UInt8(a)
+        }
+        return make(out, width: w, height: h)
+    }
+}

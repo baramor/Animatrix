@@ -1,0 +1,151 @@
+import Foundation
+
+struct RGBA: Codable, Hashable {
+    var r: Double
+    var g: Double
+    var b: Double
+    var a: Double = 1
+
+    static let black = RGBA(r: 0, g: 0, b: 0)
+    static let white = RGBA(r: 1, g: 1, b: 1)
+
+    /// Hue, saturation and brightness, each 0...1.
+    var hsb: (h: Double, s: Double, b: Double) {
+        let hi = max(r, g, b), lo = min(r, g, b), d = hi - lo
+        guard d > 0 else { return (0, 0, hi) }
+        var h: Double
+        if hi == r { h = (g - b) / d } else if hi == g { h = 2 + (b - r) / d } else { h = 4 + (r - g) / d }
+        h /= 6
+        if h < 0 { h += 1 }
+        return (h, d / hi, hi)
+    }
+
+    init(r: Double, g: Double, b: Double, a: Double = 1) {
+        self.r = r; self.g = g; self.b = b; self.a = a
+    }
+
+    init(h: Double, s: Double, b v: Double) {
+        let x = (h - h.rounded(.down)) * 6
+        let i = Int(x) % 6
+        let f = x - x.rounded(.down)
+        let p = v * (1 - s), q = v * (1 - s * f), t = v * (1 - s * (1 - f))
+        switch i {
+        case 0: self.init(r: v, g: t, b: p)
+        case 1: self.init(r: q, g: v, b: p)
+        case 2: self.init(r: p, g: v, b: t)
+        case 3: self.init(r: p, g: q, b: v)
+        case 4: self.init(r: t, g: p, b: v)
+        default: self.init(r: v, g: p, b: q)
+        }
+    }
+
+    init?(hex: String) {
+        let s = hex.trimmingCharacters(in: CharacterSet(charactersIn: "# \n"))
+        guard s.count == 6, let v = UInt32(s, radix: 16) else { return nil }
+        self.init(r: Double(v >> 16 & 255) / 255, g: Double(v >> 8 & 255) / 255, b: Double(v & 255) / 255)
+    }
+
+    var hex: String {
+        func c(_ x: Double) -> Int { Int((min(max(x, 0), 1) * 255).rounded()) }
+        return String(format: "%02X%02X%02X", c(r), c(g), c(b))
+    }
+}
+
+/// Raw values are shared with the `blendPixel` switch in Shaders.metal.
+enum BlendMode: Int, Codable, CaseIterable, Identifiable {
+    case normal, multiply, screen, overlay, add, darken, lighten, softLight, hardLight, colorDodge, colorBurn, difference
+    var id: Int { rawValue }
+    var title: String {
+        switch self {
+        case .normal: return "Normal"
+        case .multiply: return "Multiply"
+        case .screen: return "Screen"
+        case .overlay: return "Overlay"
+        case .add: return "Add"
+        case .darken: return "Darken"
+        case .lighten: return "Lighten"
+        case .softLight: return "Soft Light"
+        case .hardLight: return "Hard Light"
+        case .colorDodge: return "Color Dodge"
+        case .colorBurn: return "Color Burn"
+        case .difference: return "Difference"
+        }
+    }
+}
+
+/// A drawing held on screen for `length` frames. Two exposures may show the
+/// same drawing, which is how repeated cycles stay linked.
+struct Exposure: Codable, Hashable, Identifiable {
+    var id = UUID()
+    var drawing: UUID
+    var start: Int
+    var length: Int
+    var end: Int { start + length }
+    func contains(_ frame: Int) -> Bool { frame >= start && frame < end }
+}
+
+struct AnimLayer: Codable, Hashable, Identifiable {
+    var id = UUID()
+    var name: String
+    var opacity: Double = 1
+    var isVisible = true
+    var isLocked = false
+    var alphaLock = false
+    /// Shows only where the nearest unclipped layer below has paint.
+    var isClipped = false
+    var blend: BlendMode = .normal
+    /// Index into the interface's label colors; 0 is no label.
+    var label = 0
+    /// Always sorted by start and never overlapping.
+    var exposures: [Exposure] = []
+}
+
+struct FrameRange: Codable, Hashable {
+    var first: Int
+    var last: Int
+    var count: Int { last - first + 1 }
+}
+
+struct AnimDocument: Codable, Hashable, Identifiable {
+    var formatVersion = 1
+    var id = UUID()
+    var name: String
+    var width: Int
+    var height: Int
+    var fps: Int
+    var background: RGBA = .white
+    var transparentBackground = false
+    /// Bottom layer first.
+    var layers: [AnimLayer]
+    var playbackRange: FrameRange?
+    var created = Date()
+    var modified = Date()
+
+    static let frameRates = [12, 15, 24, 25, 30, 48, 60]
+
+    static func new(name: String, width: Int, height: Int, fps: Int) -> AnimDocument {
+        var layer = AnimLayer(name: "Layer 1")
+        layer.exposures = [Exposure(drawing: UUID(), start: 0, length: 2)]
+        return AnimDocument(name: name, width: width, height: height, fps: fps, layers: [layer])
+    }
+
+    var frameCount: Int { max(1, layers.map { $0.exposures.last?.end ?? 0 }.max() ?? 1) }
+
+    /// The range that plays and exports, kept inside the film.
+    var activeRange: FrameRange {
+        let end = frameCount - 1
+        guard let r = playbackRange else { return FrameRange(first: 0, last: end) }
+        let first = min(max(r.first, 0), end)
+        return FrameRange(first: first, last: min(max(r.last, first), end))
+    }
+
+    var drawingIDs: Set<UUID> { Set(layers.flatMap { $0.exposures.map(\.drawing) }) }
+
+    func index(of layer: UUID) -> Int? { layers.firstIndex { $0.id == layer } }
+
+    /// The layer a clipped layer is masked by, or nil if there is none below it.
+    func clipBase(of index: Int) -> Int? {
+        guard layers.indices.contains(index), layers[index].isClipped else { return nil }
+        return layers[..<index].lastIndex { !$0.isClipped }
+    }
+}
