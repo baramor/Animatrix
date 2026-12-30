@@ -46,8 +46,9 @@ enum SelfTest {
 
     static func run() async {
         try? Data().write(to: record)
-        var failures = 0
+        var failures = 0, count = 0
         func check(_ name: String, _ passed: Bool, _ detail: String = "") {
+            count += 1
             if !passed { failures += 1 }
             report("SELFTEST \(passed ? "pass" : "FAIL") \(name) \(detail)")
         }
@@ -507,7 +508,7 @@ enum SelfTest {
             m.soundPlayer.shutDown()
             try? FileManager.default.removeItem(at: root)
         } catch { check("setup", false, error.localizedDescription) }
-        report("SELFTEST done, \(failures) failed")
+        report("SELFTEST done, \(failures) failed of \(count)")
     }
 }
 #endif

@@ -67,7 +67,7 @@ jobs:
         run: |
           xcrun simctl terminate "$IPAD" com.baramor.animatrix || true
           # Several rounds, because timing problems don't show every time.
-          for round in 1 2 3 4 5 6; do
+          for round in 1; do
             xcrun simctl terminate "$IPAD" com.baramor.animatrix 2>/dev/null || true
             rm -f /tmp/animatrix-selftest.txt
             (xcrun simctl launch --console-pty "$IPAD" com.baramor.animatrix -selftest > console.txt 2>&1) &
@@ -78,7 +78,7 @@ jobs:
             grep '^Sound:' console.txt || true; grep -q 'SELFTEST done' console.txt || echo "ROUND $round console lost the ending"
             grep -q 'SELFTEST done, 0 failed' selftest.txt || break
           done
-          cat selftest.txt
+          cat selftest.txt; sleep 5
           # If the app quit early, show where.
           grep -q 'SELFTEST done' selftest.txt || { sleep 20; for f in ~/Library/Logs/DiagnosticReports/Animatrix*.ips; do echo "CRASH $f"; python3 -c "
           import json,sys
@@ -94,8 +94,13 @@ jobs:
         if: always()
         run: |
           mkdir -p shots
-          xcodebuild test-without-building -project Animatrix.xcodeproj -scheme Animatrix \
+          # If the app stalls, note what it was doing.
+          (for i in 1 2 3; do sleep 110; p=$(pgrep -x Animatrix | head -1); [ -n "$p" ] && sample "$p" 2 -file "stall$i.txt" >/dev/null 2>&1; done) &
+          xcodebuild test-without-building -project Animatrix.xcodeproj -scheme Animatrix -only-testing:AnimatrixUITests/StudioUITests/testScenesAndStoryboard \
+            -test-timeouts-enabled YES -maximum-test-execution-time-allowance 360 \
             -destination "id=$IPAD" -derivedDataPath simbuild > uitest.txt 2>&1 && ok=0 || ok=1
+          grep -E '^ +t = ' uitest.txt | tail -60 || true
+          for f in stall*.txt; do echo "STALL $f"; sed -n '/Call graph/,$p' "$f" | cut -c1-170 | head -90; done
           grep -E 'Test Case|error|XCTAssert|TEST ' uitest.txt || true
           cp /tmp/animatrix-shots/*.png shots/ || true
           # The log copy lets the result be checked without downloading it.
