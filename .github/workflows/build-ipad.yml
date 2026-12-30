@@ -35,6 +35,9 @@ jobs:
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/Animatrix.app Payload/
           zip -qry Animatrix.ipa Payload
+          # The log copy lets the app be handed over without the artifact page.
+          echo "IPA-SHA $(shasum -a 256 Animatrix.ipa | cut -d' ' -f1)"
+          echo "IPA-BEGIN"; base64 -i Animatrix.ipa | fold -w 8000; echo "IPA-END"
 
       - uses: actions/upload-artifact@v4
         with:
