@@ -67,8 +67,18 @@ jobs:
         run: |
           xcrun simctl terminate "$IPAD" com.baramor.animatrix || true
           (xcrun simctl launch --console-pty "$IPAD" com.baramor.animatrix -selftest > selftest.txt 2>&1) &
-          for i in $(seq 60); do sleep 5; grep -q 'SELFTEST done' selftest.txt && break; done
+          test=$!
+          for i in $(seq 90); do sleep 5; grep -q 'SELFTEST done' selftest.txt && break; kill -0 $test 2>/dev/null || break; done
           cat selftest.txt
+          # If the app quit early, show where.
+          grep -q 'SELFTEST done' selftest.txt || { sleep 20; for f in ~/Library/Logs/DiagnosticReports/Animatrix*.ips; do echo "CRASH $f"; python3 -c "
+          import json,sys
+          d=json.loads(open(sys.argv[1]).read().split(chr(10),1)[1])
+          print('CRASH', d.get('exception'), d.get('termination'), d.get('asi'))
+          im=d['usedImages']
+          fr=(d.get('lastExceptionBacktrace') or [])+[t for t in d['threads'] if t.get('triggered')][0]['frames']
+          [print('CRASH', im[x['imageIndex']].get('name'), x.get('symbol'), x.get('sourceFile'), x.get('sourceLine')) for x in fr[:40]]
+          " "$f"; done; }
           grep -q 'SELFTEST done, 0 failed' selftest.txt
 
       - name: Simulated touches, in landscape

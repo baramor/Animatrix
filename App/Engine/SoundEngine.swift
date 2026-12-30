@@ -63,8 +63,8 @@ final class SoundPlayer {
         var loaded: Set<String>
     }
 
-    private let engine = AVAudioEngine()
-    private let player = AVAudioPlayerNode()
+    private var engine = AVAudioEngine()
+    private var player = AVAudioPlayerNode()
     private let format = AVAudioFormat(standardFormatWithSampleRate: Sound.rate, channels: 2)!
     private var isWired = false
     private var mix: (key: Key, left: [Float], right: [Float])?
@@ -108,17 +108,32 @@ final class SoundPlayer {
         return b
     }
 
+    /// Runs audio calls that may raise if the hardware changes at the wrong moment.
+    private func guarded(_ work: () -> Void) -> Bool {
+        guard let problem = AXRunGuarded(work) else { return true }
+        print("Sound: \(problem)")
+        // Rebuild from scratch next time rather than trust a half-started engine.
+        engine = AVAudioEngine()
+        player = AVAudioPlayerNode()
+        isWired = false
+        return false
+    }
+
     private func start() -> Bool {
-        if !isWired {
-            engine.attach(player)
-            engine.connect(player, to: engine.mainMixerNode, format: format)
-            isWired = true
-        }
         let session = AVAudioSession.sharedInstance()
         if session.category != .playback { try? session.setCategory(.playback) }
         try? session.setActive(true)
-        if !engine.isRunning { engine.prepare(); try? engine.start() }
-        return engine.isRunning
+        let isReady = guarded {
+            // With no output at all, connecting to it would raise.
+            guard engine.outputNode.outputFormat(forBus: 0).sampleRate > 0 else { return }
+            if !isWired {
+                engine.attach(player)
+                engine.connect(player, to: engine.mainMixerNode, format: format)
+                isWired = true
+            }
+            if !engine.isRunning { engine.prepare(); try? engine.start() }
+        }
+        return isReady && isWired && engine.isRunning
     }
 
     private func sample(_ frame: Int, _ fps: Int) -> Int { Int((Double(frame) / Double(fps) * Sound.rate).rounded()) }
@@ -129,11 +144,17 @@ final class SoundPlayer {
         mixNow(doc, sounds)
         let a = sample(range.first, doc.fps), b = sample(range.last + 1, doc.fps), at = sample(frame, doc.fps)
         guard start(), let first = buffer(at..<b) else { return nil }
-        player.stop()
-        player.scheduleBuffer(first)
-        if loops, let whole = buffer(a..<b) { player.scheduleBuffer(whole, at: nil, options: .loops) }
-        let when = CACurrentMediaTime() + 0.06
-        player.play(at: AVAudioTime(hostTime: AVAudioTime.hostTime(forSeconds: when)))
+        let whole = loops ? buffer(a..<b) : nil
+        var when = 0.0
+        let isPlaying = guarded {
+            player.stop()
+            player.scheduleBuffer(first)
+            if let whole { player.scheduleBuffer(whole, at: nil, options: .loops) }
+            guard engine.isRunning else { return }
+            when = CACurrentMediaTime() + 0.06
+            player.play(at: AVAudioTime(hostTime: AVAudioTime.hostTime(forSeconds: when)))
+        }
+        guard isPlaying, when > 0 else { return nil }
         // Wireless headphones can lag a good fraction of a second; the picture waits for them.
         return when + AVAudioSession.sharedInstance().outputLatency
     }
@@ -149,17 +170,19 @@ final class SoundPlayer {
             let g = Float(i) / Float(ramp)
             for c in 0..<2 { d[c][i] *= g; d[c][count - 1 - i] *= g }
         }
-        player.stop()
-        player.scheduleBuffer(b)
-        player.play()
+        _ = guarded {
+            player.stop()
+            player.scheduleBuffer(b)
+            if engine.isRunning { player.play() }
+        }
     }
 
-    func stop() { if isWired { player.stop() } }
+    func stop() { if isWired { _ = guarded { player.stop() } } }
 
     func shutDown() {
         task?.cancel()
         stop()
-        engine.stop()
+        _ = guarded { engine.stop() }
     }
 }
 

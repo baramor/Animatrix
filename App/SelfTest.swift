@@ -280,6 +280,15 @@ enum SelfTest {
             check("repeated short exports", sizes == 6, "\(sizes) of 6")
 
             // Playback keeps to the clock.
+            // Starting and stopping quickly is what trips up audio hardware.
+            for n in 0..<12 {
+                m.go(to: n % 5)
+                m.togglePlayback()
+                try await Task.sleep(for: .milliseconds(n * 15))
+                m.togglePlayback()
+                m.scrub(to: n % 7 + 1)
+            }
+            check("quick starts and stops", !m.isPlaying)
             m.go(to: 0)
             m.togglePlayback()
             // Starting the sound hardware takes a moment, and the picture waits for it.

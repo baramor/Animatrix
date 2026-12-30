@@ -30,6 +30,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.baramor.animatrix
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_OBJC_BRIDGING_HEADER: App/Support/Guarded.h
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "2"
   AnimatrixUITests:
