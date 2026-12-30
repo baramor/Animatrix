@@ -113,7 +113,7 @@ final class StudioModel {
     @ObservationIgnored private var playStart = 0.0
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
-    @ObservationIgnored private var paintColorNoted = false
+    @ObservationIgnored private var thumbnailVersions: [UUID: Int] = [:]
 
     init(loaded: ProjectStore.Loaded, store: ProjectStore) throws {
         document = loaded.document
@@ -596,16 +596,20 @@ final class StudioModel {
     // MARK: Thumbnails and saving
 
     private func refreshThumbnails(_ ids: Set<UUID>) {
-        let work = ids.map { ($0, renderer.tiles[$0] ?? [:]) }
+        for id in ids { thumbnailVersions[id, default: 0] += 1 }
+        let work = ids.map { ($0, renderer.tiles[$0] ?? [:], thumbnailVersions[$0]!) }
         let (w, h, codec) = (document.width, document.height, renderer.codec)
         Task.detached(priority: .utility) { [weak self] in
-            for (id, tiles) in work {
+            for (id, tiles, version) in work {
                 let image = PixelImage.thumbnail(tiles, width: w, height: h, maxSide: 96, codec: codec).map { UIImage(cgImage: $0) }
-                await self?.setThumbnail(image, id)
+                await self?.setThumbnail(image, id, version)
             }
         }
     }
-    private func setThumbnail(_ image: UIImage?, _ id: UUID) { thumbnails[id] = image }
+    /// Thumbnails are drawn in the background, so a slow old one must not replace a newer one.
+    private func setThumbnail(_ image: UIImage?, _ id: UUID, _ version: Int) {
+        if thumbnailVersions[id] == version { thumbnails[id] = image }
+    }
 
     /// Saves shortly after you stop working, so a crash loses seconds at most.
     private func scheduleSave() {
