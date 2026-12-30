@@ -516,7 +516,8 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
             let q = pagePoint(last.preciseLocation(in: self))
             action = .turnPose(center: center, last: q)
             let d = atan2(q.y - center.y, q.x - center.x) - atan2(from.y - center.y, from.x - center.x)
-            model.setPose { $0.rotation += atan2(sin(d), cos(d)) * 180 / .pi }
+            let degrees = Double(atan2(sin(d), cos(d))) * 180 / Double.pi
+            model.setPose { $0.rotation += degrees }
         case .movePivot:
             model.editMotion("Move Pivot", of: model.motionTarget, live: true) {
                 $0.setPivot(x: c.x, y: c.y, width: Double(model.document.width), height: Double(model.document.height))

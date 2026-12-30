@@ -227,7 +227,12 @@ private struct GraphEditor: View {
         let step = max(1, (f.last - f.first) / 200)
         let v = stride(from: f.first, through: f.last, by: step).map { motion.pose(at: Double($0))[keyPath: channel.path] } + motion.keys.map { $0.pose[keyPath: channel.path] }
         let lo = v.min()!, hi = v.max()!
-        let least = [Channel.x: 20.0, .y: 20, .rotation: 10][channel] ?? 0.2
+        let least: Double
+        switch channel {
+        case .x, .y: least = 20
+        case .rotation: least = 10
+        case .scaleX, .scaleY, .opacity: least = 0.2
+        }
         let pad = max((hi - lo) * 0.18, least / 2)
         return (lo - pad, hi + pad)
     }
