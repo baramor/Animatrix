@@ -166,6 +166,10 @@ private struct EffectCard: View {
 
     // MARK: Curves
 
+    private static func spot(_ x: Double, _ y: Double, in size: CGSize) -> CGPoint {
+        CGPoint(x: Double(size.width) * x, y: Double(size.height) * (1 - y))
+    }
+
     private var tint: Color { ["r": Color(red: 0.95, green: 0.4, blue: 0.38), "g": Color(red: 0.42, green: 0.82, blue: 0.48), "b": Color(red: 0.45, green: 0.62, blue: 1)][channel] ?? .white }
 
     @ViewBuilder private var curves: some View {
@@ -185,12 +189,13 @@ private struct EffectCard: View {
                 }
                 context.stroke(Path { p in
                     for i in 0...80 {
-                        let t = Double(i) / 80, q = CGPoint(x: size.width * t, y: size.height * (1 - line.value(t)))
+                        let t = Double(i) / 80
+                        let q = Self.spot(t, line.value(t), in: size)
                         if i == 0 { p.move(to: q) } else { p.addLine(to: q) }
                     }
                 }, with: .color(tint), lineWidth: 2)
                 for i in 0..<5 {
-                    let q = CGPoint(x: size.width * CGFloat(i) / 4, y: size.height * (1 - line.y[i]))
+                    let q = Self.spot(Double(i) / 4, line.y[i], in: size)
                     context.fill(Path(ellipseIn: CGRect(x: q.x - 6, y: q.y - 6, width: 12, height: 12)), with: .color(tint))
                 }
             }
