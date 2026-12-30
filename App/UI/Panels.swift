@@ -469,6 +469,7 @@ struct GuidesPanel: View {
                 Text("2 points").tag(2)
                 Text("3 points").tag(3)
             }
+            .accessibilityIdentifier("perspective")
         }
         if let guide {
             Toggle("Show lines", isOn: Binding { guide.isShown } set: { v in edit("Perspective Guide") { $0.isShown = v } })

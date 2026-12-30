@@ -168,7 +168,9 @@ final class StudioUITests: XCTestCase {
         shot("leaves")
         app.buttons["Brushes"].firstMatch.tap()
         app.buttons["Guides and Input"].firstMatch.tap()
-        app.buttons["Perspective"].firstMatch.tap()
+        var menu = app.buttons.matching(NSPredicate(format: "identifier == 'perspective' OR label CONTAINS 'Perspective'")).firstMatch
+        if !menu.waitForExistence(timeout: 3) { menu = app.buttons.matching(NSPredicate(format: "label == 'Off'")).element(boundBy: 2) }
+        menu.tap()
         app.buttons["2 points"].firstMatch.tap()
         app.buttons["Line"].firstMatch.tap()
         at(0.45, 0.5).press(forDuration: 0.05, thenDragTo: at(0.6, 0.42))
