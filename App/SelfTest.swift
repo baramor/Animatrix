@@ -314,7 +314,7 @@ enum SelfTest {
                 at = look([Effect(.bloom, ["strength": 1, "size": 40, "threshold": 0.5])])
                 check("effects: bloom", at(195, 200)[1] < 254 && at(250, 200)[0] == 255, "\(at(195, 200))")
                 at = look([Effect(.aberration, ["amount": 30])])
-                check("effects: color fringing", at(250, 200)[0] == 255 && untouched(199, 200) != at(199, 200), "\(at(199, 200))")
+                check("effects: color fringing", at(250, 200) == [255, 0, 0, 255] && close(at(197, 200), [255, 255, 0, 255]) && at(150, 200) == [255, 255, 255, 255], "\(at(197, 200))")
                 for kind in [Effect.Kind.grain, .noise, .wave, .wobble] {
                     let v = kind == .grain || kind == .noise ? ["amount": 0.8] : ["amount": 20.0]
                     let one = look([Effect(kind, v)], frame: 0), two = look([Effect(kind, v)], frame: 8), same = look([Effect(kind, v)], frame: 0)

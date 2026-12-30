@@ -170,6 +170,8 @@ final class StudioUITests: XCTestCase {
         shot("effect_picture")
         app.buttons["Add Effect"].firstMatch.tap()
         app.buttons["Curves"].tap()
+        sleep(1)
+        XCTAssertTrue(app.buttons["Blue"].firstMatch.isHittable, "a new effect scrolls into view")
         shot("effect_curves")
         app.buttons["Play"].tap()
         sleep(1)

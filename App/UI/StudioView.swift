@@ -250,6 +250,15 @@ struct StudioView: View {
 }
 
 /// A panel that can be dragged by its title and stays where it is put.
+private struct ShowInPanelKey: EnvironmentKey { static let defaultValue: @MainActor (UUID) -> Void = { _ in } }
+extension EnvironmentValues {
+    /// Scrolls the panel a view sits in until the item with this id is at the top.
+    var showInPanel: @MainActor (UUID) -> Void {
+        get { self[ShowInPanelKey.self] }
+        set { self[ShowInPanelKey.self] = newValue }
+    }
+}
+
 struct FloatingPanel<Content: View>: View {
     let kind: PanelKind
     let workspace: Workspace
@@ -282,8 +291,10 @@ struct FloatingPanel<Content: View>: View {
                     workspace.bringForward(kind)
                 })
             Theme.line.frame(height: 1)
-            ScrollView { content.padding(14) }
-                .scrollBounceBehavior(.basedOnSize)
+            ScrollViewReader { scroller in
+                ScrollView { content.padding(14).environment(\.showInPanel) { id in withAnimation(.easeOut(duration: 0.2)) { scroller.scrollTo(id, anchor: .top) } } }
+                    .scrollBounceBehavior(.basedOnSize)
+            }
                 .frame(maxHeight: max(120, space.height - at.height - 90))
                 .fixedSize(horizontal: false, vertical: true)
         }

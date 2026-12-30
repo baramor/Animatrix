@@ -454,7 +454,12 @@ kernel void applyEffect(texture2d<float, access::sample> t [[texture(0)]], textu
         case 13: {                                         // color fringing, growing toward the corners
             float2 q = (p / size - 0.5) * 2 * u.a.x;
             float4 x = look(t, (p + q) / size, held), y = look(t, (p - q) / size, held);
-            r = float4(x.r, s.g, y.b, max(s.a, max(x.a, y.a)));
+            if (held) { r = float4(x.r, s.g, y.b, 1); break; }
+            // Where only some colors land on paint, the others show an imagined page behind it: light for dark art, dark for light art.
+            float a = max(s.a, max(x.a, y.a));
+            if (a <= 0) { r = float4(0); break; }
+            float page = brightness((x.rgb + s.rgb + y.rgb) / max(x.a + s.a + y.a, 0.001)) < 0.5 ? 1 : 0;
+            r = float4(min(float3(x.r + page * (a - x.a), s.g + page * (a - s.a), y.b + page * (a - y.a)), float3(a)), a);
             break;
         }
         case 14: {                                         // wave

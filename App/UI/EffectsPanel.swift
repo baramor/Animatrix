@@ -2,6 +2,7 @@ import SwiftUI
 
 struct EffectsPanel: View {
     @Bindable var model: StudioModel
+    @Environment(\.showInPanel) private var showInPanel
     @State private var open: UUID?
     @State private var isNaming = false
     @State private var name = ""
@@ -37,7 +38,11 @@ struct EffectsPanel: View {
                     .font(.caption).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
             }
             ForEach(model.activeEffects) { e in
-                EffectCard(model: model, effect: e, isOpen: open == e.id) { open = open == e.id ? nil : e.id }
+                EffectCard(model: model, effect: e, isOpen: open == e.id) {
+                    open = open == e.id ? nil : e.id
+                    if open != nil { reveal(e.id) }
+                }
+                .id(e.id)
             }
             Theme.line.frame(height: 1)
             Toggle("Show effects while working", isOn: $model.showsEffects)
@@ -64,6 +69,15 @@ struct EffectsPanel: View {
     private func add(_ kind: Effect.Kind) {
         model.addEffect(kind)
         open = model.activeEffects.last?.id
+        if let open { reveal(open) }
+    }
+
+    /// Waits for the opened card to be laid out, so there is somewhere to scroll to.
+    private func reveal(_ id: UUID) {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(120))
+            showInPanel(id)
+        }
     }
 
     private func wide(_ title: String, _ symbol: String, isMain: Bool) -> some View {
