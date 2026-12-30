@@ -15,6 +15,7 @@ final class FilmModel {
     @ObservationIgnored let store: ProjectStore
     @ObservationIgnored private var past: [[SceneEntry]] = []
     @ObservationIgnored private var future: [[SceneEntry]] = []
+    @ObservationIgnored private var thumbnails: [UUID: (version: Int, image: UIImage?)] = [:]
     /// Typing in one box is one undo step.
     @ObservationIgnored private var lastEdit: String?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
@@ -226,8 +227,11 @@ final class FilmModel {
     }
 
     func thumbnail(_ scene: UUID) -> UIImage? {
-        _ = pictures
-        return UIImage(contentsOfFile: store.sceneStore(scene, in: film.id).thumbnailURL(scene).path)
+        // Reading `pictures` redraws the board after a save; the picture is only read again then.
+        if let kept = thumbnails[scene], kept.version == pictures { return kept.image }
+        let image = UIImage(contentsOfFile: store.sceneStore(scene, in: film.id).thumbnailURL(scene).path)
+        thumbnails[scene] = (pictures, image)
+        return image
     }
 
     // MARK: Music

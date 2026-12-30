@@ -29,11 +29,12 @@ struct StoryboardView: View {
                             }
                     }
                     Button { withAnimation(.snappy) { film.addScene(opens: false) } } label: {
-                        VStack(spacing: 8) {
-                            Image(systemName: "plus").font(.title2)
-                            Text("Add Scene").font(.subheadline.weight(.medium))
+                        Color.clear.aspectRatio(16 / 9, contentMode: .fit).overlay {
+                            VStack(spacing: 8) {
+                                Image(systemName: "plus").font(.title2)
+                                Text("Add Scene").font(.subheadline.weight(.medium))
+                            }
                         }
-                        .frame(maxWidth: .infinity).aspectRatio(16 / 9, contentMode: .fit)
                         .foregroundStyle(Theme.dim)
                         .background(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.dim.opacity(0.5), style: StrokeStyle(lineWidth: 1.5, dash: [6, 5])))
                         .contentShape(Rectangle())
@@ -148,7 +149,7 @@ private struct SceneCard: View {
     @State private var showsLength = false
     @State private var showsChange = false
 
-    private var fps: Double { Double(max(1, film.film.fps)) }
+    fileprivate var fps: Double { Double(max(1, film.film.fps)) }
     private func seconds(_ n: Int) -> String { String(format: "%.1f s", Double(n) / fps) }
 
     var body: some View {
@@ -194,7 +195,7 @@ private struct SceneCard: View {
         .background(Theme.panel, in: RoundedRectangle(cornerRadius: 16))
     }
 
-    private var usable: SceneChange? { scene.change.flatMap { isLast && $0.kind.overlaps ? nil : $0 } }
+    fileprivate var usable: SceneChange? { scene.change.flatMap { isLast && $0.kind.overlaps ? nil : $0 } }
     private var changeTitle: String { usable?.kind.title ?? (isLast ? "End" : "Cut") }
 
     private func field(_ title: String, _ path: WritableKeyPath<SceneEntry, String>) -> some View {
@@ -230,21 +231,36 @@ private struct SceneCard: View {
 
     @ViewBuilder private var change: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Picker(isLast ? "Ending" : "To next scene", selection: Binding { usable?.kind } set: { k in
-                film.editScene(scene.id, "Change") { s in s.change = k.map { SceneChange(kind: $0, frames: s.change?.frames ?? Int(fps * 0.75)) } }
-            }) {
-                Text(isLast ? "Just end" : "Cut").tag(SceneChange.Kind?.none)
+            VStack(spacing: 0) {
+                option(isLast ? "Just End" : "Cut", nil)
                 ForEach(SceneChange.Kind.allCases.filter { !isLast || !$0.overlaps }) { k in
-                    Text(isLast ? (k == .fadeBlack ? "Fade to Black" : "Fade to White") : k.title).tag(SceneChange.Kind?.some(k))
+                    option(isLast ? (k == .fadeBlack ? "Fade to Black" : "Fade to White") : k.title, k)
                 }
             }
-            .pickerStyle(.inline).labelsHidden()
             if let c = usable {
                 LabeledSlider(title: "Time", value: Binding { Double(c.frames) / fps } set: { v in film.editScene(scene.id, "Change time") { $0.change?.frames = max(2, Int((v * fps).rounded())) } },
                               range: 0.1...4, format: { String(format: "%.1f s", $0) })
                 if c.kind.overlaps { Text("Both scenes play during the change, so the film gets a little shorter.").font(.footnote).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true) }
             }
         }
+    }
+}
+
+extension SceneCard {
+    fileprivate func option(_ title: String, _ kind: SceneChange.Kind?) -> some View {
+        let isOn = usable?.kind == kind
+        return Button {
+            film.editScene(scene.id, "Change") { s in s.change = kind.map { SceneChange(kind: $0, frames: s.change?.frames ?? Int(fps * 0.75)) } }
+        } label: {
+            HStack {
+                Text(title)
+                Spacer()
+                if isOn { Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(Theme.accent) }
+            }
+            .font(.subheadline).frame(minHeight: 38).contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }
 
