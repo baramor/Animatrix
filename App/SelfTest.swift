@@ -378,9 +378,10 @@ enum SelfTest {
                 t.undo()
                 at = look()
                 check("smudge undoes", at(312, 200) == white && at(299, 200) == full)
-                rub(10, from: CGPoint(x: 270, y: 200), to: CGPoint(x: 330, y: 200), size: 50, symmetry: .vertical)
+                // Down through the bottom edge, and up through the top one at the same time.
+                rub(10, from: CGPoint(x: 250, y: 230), to: CGPoint(x: 250, y: 280), size: 40, symmetry: .horizontal)
                 at = look()
-                check("smudge follows symmetry", at(312, 200)[1] < 150 && at(188, 200) == white && at(287, 200)[1] > -1, "\(at(312, 200))")
+                check("smudge follows symmetry", at(250, 262)[1] < 170 && at(250, 137)[1] < 170 && abs(at(250, 262)[1] - at(250, 137)[1]) < 12, "\(at(250, 262)) \(at(250, 137))")
                 t.undo()
                 rub(10, from: CGPoint(x: 330, y: 200), to: CGPoint(x: 270, y: 200), size: 50, keepsAlpha: true)
                 at = look()
@@ -396,9 +397,12 @@ enum SelfTest {
                 at = look()
                 check("picture tip prints its shape", at(100, 112)[0] < 8 && at(100, 140) == white && at(100, 100)[0] > 100, "\(at(100, 112)) \(at(100, 100))")
                 t.undo()
-                let tip = r.picture(of: t.activeExposure!.drawing).flatMap { try? BrushTips.add($0) }
-                check("a drawing makes a tip", tip.flatMap { $0.flatMap { BrushTips.cover($0) } }?[128 * 256 + 128] == 255)
-                if let tip, let tip { BrushTips.delete(tip) }
+                var middle: UInt8 = 0
+                if let drawing = r.picture(of: t.activeExposure!.drawing), let name = try BrushTips.add(drawing) {
+                    middle = BrushTips.cover(name)?[128 * 256 + 128] ?? 0
+                    BrushTips.delete(name)
+                }
+                check("a drawing makes a tip", middle == 255, "\(middle)")
 
                 // Masks: hide the left half.
                 t.addMask()
