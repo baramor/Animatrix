@@ -7,7 +7,7 @@ final class StudioUITests: XCTestCase {
     override func setUp() {
         continueAfterFailure = true
         XCUIDevice.shared.orientation = .landscapeLeft
-        app.launchArguments = ["-fresh", "-demo"] + (name.contains("Sound") ? ["-voice"] : [])
+        app.launchArguments = ["-fresh", name.contains("Rig") ? "-figure" : "-demo"] + (name.contains("Sound") ? ["-voice"] : [])
         app.launch()
         XCTAssertTrue(app.otherElements["Canvas"].firstMatch.waitForExistence(timeout: 60) || app.buttons["Play"].waitForExistence(timeout: 10))
     }
@@ -119,6 +119,33 @@ final class StudioUITests: XCTestCase {
         app.buttons["Stop"].tap()
         app.buttons["Export"].tap()
         XCTAssertTrue(app.switches["Include sound"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    func testRigAndWalk() {
+        app.buttons["Close Layers"].tap()
+        app.buttons["Rig"].firstMatch.tap()
+        app.buttons["Person Skeleton"].tap()
+        XCTAssertTrue(app.buttons["Edit bones"].waitForExistence(timeout: 10), "rig tools appear")
+        sleep(4)
+        shot("rig_bones")
+        app.buttons["Pose"].firstMatch.tap()
+        // Pull the right hand up.
+        at(0.597, 0.42).press(forDuration: 0.1, thenDragTo: at(0.62, 0.2))
+        XCTAssertTrue(app.buttons["Delete Pose"].waitForExistence(timeout: 5), "posing adds a key")
+        shot("rig_posed")
+        app.buttons["Undo"].tap()
+        app.buttons["Ready-Made Movement"].firstMatch.tap()
+        app.buttons["Walk, Facing Right"].tap()
+        for _ in 0..<3 { app.buttons["Forward one frame"].tap() }
+        shot("rig_walk")
+        app.buttons["Weights"].firstMatch.tap()
+        at(0.5, 0.35).tap()
+        shot("rig_weights")
+        app.buttons["Close Rig"].tap()
+        app.buttons["Play"].tap()
+        sleep(1)
+        app.buttons["Stop"].tap()
         XCTAssertEqual(app.state, .runningForeground)
     }
 

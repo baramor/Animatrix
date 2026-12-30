@@ -220,6 +220,47 @@ enum SelfTest {
             check("painted copy matches the vectors", (0..<8).allSatisfy { r.pixels(m.document, frame: $0) == sharp[$0] })
             m.undo()
 
+            // Rigs: a bar bent at its middle, painted first and then as a vector.
+            for isVector in [false, true] {
+                let kind = isVector ? "vector" : "painted"
+                m.go(to: 0)
+                m.addLayer(vector: isVector)
+                let id = m.activeLayerID
+                m.color = RGBA(r: 0, g: 0, b: 1)
+                if isVector {
+                    var bar = VShape.shape(.rectangle, from: CGPoint(x: 350, y: 60), to: CGPoint(x: 550, y: 80), even: false)
+                    bar.fill = VFill(color: m.color)
+                    m.addShape("Bar", bar)
+                } else {
+                    shape(.rectangle, CGPoint(x: 350, y: 60), CGPoint(x: 550, y: 80))
+                    m.fillUsesAllLayers = false
+                    m.fill(at: CGPoint(x: 450, y: 70))
+                }
+                m.addRig()
+                m.addBone(from: CGPoint(x: 350, y: 70), to: CGPoint(x: 450, y: 70), parent: nil)
+                let upper = m.selectedBone!
+                m.addBone(from: CGPoint(x: 450, y: 70), to: CGPoint(x: 550, y: 70), parent: upper)
+                let lower = m.selectedBone!, blue = [0, 0, 255, 255], flat = r.pixels(m.document, frame: 0)
+                m.tool = .pose
+                m.toggleRigKey()
+                check("\(kind) rig at rest changes nothing", r.pixels(m.document, frame: 0) == flat)
+                m.go(to: 8)
+                m.setRigPose { _, p in var p = p; p[lower].rotation = 90; return p }
+                m.endLiveEdit("Pose")
+                check("\(kind) rig bends", near(px(450, 150), blue, 6) && near(px(400, 70), blue, 6) && !near(px(530, 70), blue, 60), "\(px(450, 150)) \(px(530, 70))")
+                m.go(to: 4)
+                check("\(kind) rig fills in between", near(px(500, 120), blue, 20), "\(px(500, 120))")
+                m.tool = .brush
+                check("\(kind) rig asks before drawing on a pose", !m.canPaint() && m.showsRest && m.canPaint())
+                check("\(kind) rig shows its rest pose for drawing", r.pixels(m.document, frame: 4, restingRig: m.restingRig) == flat || m.document.layers.count > 1)
+                m.tool = .weights
+                m.edit("Weights") { d in let i = d.index(of: id)!; d.layers[i].weights = [WeightDab(bone: upper, x: 520, y: 70, radius: 60, strength: 1)] }
+                m.go(to: 8)
+                check("\(kind) painted weights hold the end still", near(px(525, 70), blue, 40), "\(px(525, 70))")
+                m.undo()
+                m.tool = .pose
+            }
+
             // Sound: two seconds of voice, resampled on the way in.
             await m.importSound(try voice(), name: "Voice", at: 0)
             check("sound imports", abs((m.selectedClip?.duration ?? 0) - 2) < 0.01 && m.document.frameCount == 24, "\(m.selectedClip?.duration ?? 0) s, \(m.document.frameCount) frames")

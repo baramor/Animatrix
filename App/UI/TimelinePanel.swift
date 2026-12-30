@@ -139,10 +139,11 @@ struct TimelineTracks: View {
     var body: some View {
         GeometryReader { space in
             let layers = Array(model.document.layers.reversed())
+            let rigs = model.document.usedRigs
             // Room past the end to drop drawings and scrub.
             let frames = model.document.frameCount + 48
             let width = max(space.size.width, Self.names + CGFloat(frames) * cell)
-            let height = max(space.size.height, Self.ruler + layers.reduce(0) { $0 + Self.height($1) } + (model.document.camera == nil ? 0 : Self.row) + CGFloat(model.document.audioTracks.count) * Self.row)
+            let height = max(space.size.height, Self.ruler + layers.reduce(0) { $0 + Self.height($1) } + (model.document.camera == nil ? 0 : Self.row) + CGFloat(rigs.count) * Self.row + CGFloat(model.document.audioTracks.count) * Self.row)
             let first = max(0, Int(offset.x / cell) - 2)
             let visible = first...(first + Int(space.size.width / cell) + 4)
 
@@ -153,6 +154,9 @@ struct TimelineTracks: View {
                         VStack(spacing: 0) {
                             if let camera = model.document.camera {
                                 KeyRow(model: model, target: .camera, motion: camera.motion, cell: cell, width: width - Self.names, height: Self.row)
+                            }
+                            ForEach(rigs) { rig in
+                                KeyRow(model: model, target: .rig(rig.id), motion: rig.asMotion, cell: cell, width: width - Self.names, height: Self.row)
                             }
                             // Sound sits on top, next to the mouth layer that follows it.
                             ForEach(model.document.audioTracks) { SoundRow(model: model, track: $0, cell: cell, visible: visible, width: width - Self.names) }
@@ -165,6 +169,7 @@ struct TimelineTracks: View {
                             .offset(x: Self.names, y: offset.y)
                         VStack(spacing: 0) {
                             if model.document.camera != nil { cameraName }
+                            ForEach(rigs) { rigName($0) }
                             ForEach(model.document.audioTracks) { soundName($0) }
                             ForEach(layers) { name($0) }
                         }
@@ -186,6 +191,22 @@ struct TimelineTracks: View {
             }
         }
         .clipped()
+    }
+
+    private func rigName(_ rig: Rig) -> some View {
+        let isActive = model.activeRig?.id == rig.id && model.tool.needsRig
+        return HStack(spacing: 7) {
+            Image(systemName: "figure.walk").font(.footnote).foregroundStyle(Theme.accent).frame(width: 18)
+            Text(rig.name).font(.footnote.weight(isActive ? .semibold : .regular)).lineLimit(1)
+            Spacer(minLength: 0)
+            if rig.repeats { Image(systemName: "repeat").font(.caption2).foregroundStyle(Theme.dim).padding(.trailing, 6).accessibilityLabel("Repeats") }
+        }
+        .padding(.leading, 10).padding(.trailing, 4)
+        .frame(width: Self.names, height: Self.row)
+        .background(isActive ? Theme.accent.opacity(0.18) : .clear)
+        .overlay(alignment: .bottom) { Theme.line.frame(height: 1) }
+        .contentShape(Rectangle())
+        .onTapGesture { model.activate(.rig(rig.id)) }
     }
 
     private func soundName(_ track: AudioTrack) -> some View {

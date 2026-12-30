@@ -36,6 +36,7 @@ struct RootView: View {
             if flags.contains("-fresh") {
                 UserDefaults.standard.removePersistentDomain(forName: Bundle.main.bundleIdentifier ?? "")
             }
+            if studio == nil, flags.contains("-figure") { openFigure() }
             if studio == nil, flags.contains("-demo") { openDemo() }
             if flags.contains("-voice"), let studio, let url = try? SelfTest.voice() { await studio.importSound(url, name: "Voice", at: 0) }
         }
@@ -52,6 +53,33 @@ struct RootView: View {
     }
 
     #if DEBUG
+    /// Draws a simple painted person to try rigs on.
+    private func openFigure() {
+        let film = AnimDocument.new(name: "Walker", width: 1920, height: 1080, fps: 24)
+        do { try store.save(film, changed: [:], codecTag: LZ4Codec().tag) } catch { problem = error.localizedDescription; return }
+        open(film)
+        guard let m = studio else { return }
+        let r = m.renderer, body = RigLibrary.person(in: CGRect(x: 640, y: 120, width: 520, height: 840))
+        func color(_ role: String) -> String { role.hasSuffix(".L") ? "2F7F79" : (role.hasSuffix(".R") ? "3A6EA5" : (role == "head" ? "F1C9A5" : "E88A3C")) }
+        var pen = Brush.presets[2]
+        for b in body.bones where b.role != "head" {
+            pen.size = b.role == "spine" || b.role == "hips" ? 110 : 52
+            m.color = RGBA(hex: color(b.role ?? ""))!
+            m.paint("Limb") { id in
+                r.beginStroke()
+                r.add(ShapeKind.line.stamps(from: CGPoint(x: b.x, y: b.y), to: CGPoint(x: b.tipX, y: b.tipY), even: false, brush: pen), brush: pen)
+                return r.commitStroke(to: id, paint: m.currentPaint)
+            }
+        }
+        pen.size = 150
+        m.color = RGBA(hex: "F1C9A5")!
+        m.paint("Head") { id in
+            r.beginStroke()
+            r.add(ShapeKind.line.stamps(from: CGPoint(x: 900, y: 200), to: CGPoint(x: 900, y: 260), even: false, brush: pen), brush: pen)
+            return r.commitStroke(to: id, paint: m.currentPaint)
+        }
+    }
+
     /// Draws a short bouncing ball with the real tools, for automated screenshots.
     private func openDemo() {
         let film = AnimDocument.new(name: "Bouncing ball", width: 1920, height: 1080, fps: 24)

@@ -2,14 +2,15 @@
 
 A native 2D animation studio for iPad (iPadOS 17 or later), written in Swift, SwiftUI and Metal.
 
-## What works in this version (0.4)
+## What works in this version (0.5)
 
-This covers phases 1 to 3 of the plan, phase 4 apart from the items listed below, and phase 6 apart from multiple cameras and scene transitions. Everything on screen is meant to do something; there are no placeholder buttons.
+This covers phases 1 to 3 of the plan, phase 4 apart from the items listed below, phase 5, and phase 6 apart from multiple cameras and scene transitions. Everything on screen is meant to do something; there are no placeholder buttons.
 
 - **Drawing:** ten brushes and an eraser with pressure, tilt, grain, wet edges, scatter and stabilization; editable and duplicable brushes; fill, eyedropper, line, rectangle, ellipse; lasso with move, scale, rotate and flip; symmetry and grid.
 - **Layers:** opacity, 12 blend modes, clipping, alpha lock, locking, color labels.
 - **Timeline:** holds, drag to move or stretch, add, duplicate, copy and paste, split, retime on ones to fours, linked repeating cycles, playback range, speed, loop, skipped-frame count.
 - **Vector layers:** pressure-sensitive strokes that stay editable, a pen tool, point and handle editing, solid and gradient fills, variable line width, morphs between drawings with easing, conversion to painted layers, and SVG export.
+- **Rigging:** bones in painted or vector drawings, limbs that bend when a hand or foot is dragged, planted feet, turn limits, linked bones, automatic weights with hand painting, several layers on one rig, a person skeleton, ready-made movements, saved poses, and rigs that can be reused in other films.
 - **Sound:** import and voice recording, waveform tracks, trimming, splitting, fades and volume, scrubbing by ear, playback locked to the picture, and sound in MP4 and MOV exports.
 - **Lip-sync:** mouth shapes suggested from the sound alone or from typed dialogue, a starter mouth for each shape that can be redrawn once and changes everywhere, and hand editing on the timeline.
 - **Motion:** keyframes for position, size, rotation and opacity on every layer; easing presets including bounce, elastic, anticipate and overshoot; an editable timing curve; a graph editor; curved motion paths shown on the canvas; a movable pivot. You can keep drawing on a layer while it moves.
@@ -20,7 +21,7 @@ This covers phases 1 to 3 of the plan, phase 4 apart from the items listed below
 
 ## Not built yet
 
-Tracing painted art into vectors, automatic in-betweens for painted drawings, motion blur, multiple cameras, scene transitions, rigging, sound at other playback speeds, effects, AI tools, storyboards, multiple scenes, layer masks, smudge and blur, perspective guides, custom brush tip images, JPEG export, version history.
+Tracing painted art into vectors, automatic in-betweens for painted drawings, motion blur, multiple cameras, scene transitions, sound at other playback speeds, effects, AI tools, storyboards, multiple scenes, layer masks, smudge and blur, perspective guides, custom brush tip images, JPEG export, version history.
 
 ## Layout
 
@@ -42,4 +43,4 @@ Without a Mac: push to `main` in a public GitHub repository. The included workfl
 
 Two fingers move, zoom and turn the canvas. Two-finger tap undoes, three-finger tap redoes. Pencil double-tap switches to the eraser.
 
-Space plays, left and right step frames, up and down jump between drawings, N adds a drawing, D duplicates, minus and equals change the hold, K adds or deletes a key. B, E, G, I, S, V, L, R and O pick tools, plus P and A on vector layers.
+Space plays, left and right step frames, up and down jump between drawings, N adds a drawing, D duplicates, minus and equals change the hold, K adds or deletes a key. B, E, G, I, S, V, L, R and O pick tools, plus P and A on vector layers and J, H and W on rigged ones.

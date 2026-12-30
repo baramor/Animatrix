@@ -3,7 +3,7 @@ import QuartzCore
 import SwiftUI
 
 enum Tool: Hashable, CaseIterable {
-    case brush, eraser, fill, eyedropper, lasso, move, pen, points, line, rectangle, ellipse
+    case brush, eraser, fill, eyedropper, lasso, move, pen, points, line, rectangle, ellipse, bones, pose, weights
 
     var title: String {
         switch self {
@@ -13,6 +13,9 @@ enum Tool: Hashable, CaseIterable {
         case .eyedropper: return "Eyedropper"
         case .lasso: return "Lasso and transform"
         case .move: return "Move and animate"
+        case .bones: return "Edit bones"
+        case .pose: return "Pose"
+        case .weights: return "Paint weights"
         case .pen: return "Pen"
         case .points: return "Edit points"
         case .line: return "Line"
@@ -29,6 +32,9 @@ enum Tool: Hashable, CaseIterable {
         case .lasso: return "lasso"
         case .move: return "arrow.up.and.down.and.arrow.left.and.right"
         case .pen: return "point.topleft.down.to.point.bottomright.curvepath.fill"
+        case .bones: return "point.3.connected.trianglepath.dotted"
+        case .pose: return "figure.wave"
+        case .weights: return "paintbrush"
         case .points: return "cursorarrow"
         case .line: return "line.diagonal"
         case .rectangle: return "rectangle"
@@ -44,6 +50,9 @@ enum Tool: Hashable, CaseIterable {
         case .lasso: return "s"
         case .move: return "v"
         case .pen: return "p"
+        case .bones: return "j"
+        case .pose: return "h"
+        case .weights: return "w"
         case .points: return "a"
         case .line: return "l"
         case .rectangle: return "r"
@@ -52,6 +61,8 @@ enum Tool: Hashable, CaseIterable {
     }
     /// Only offered on vector layers.
     var needsVector: Bool { self == .pen || self == .points }
+    /// Only offered on layers with a rig.
+    var needsRig: Bool { self == .bones || self == .pose || self == .weights }
     var shape: ShapeKind? {
         switch self {
         case .line: return .line
@@ -66,6 +77,7 @@ enum Tool: Hashable, CaseIterable {
 enum MotionTarget: Hashable {
     case layer(UUID)
     case camera
+    case rig(UUID)
 }
 
 struct Selection {
@@ -152,6 +164,7 @@ final class StudioModel {
         fingerDraws = Settings.load("fingerDraws") ?? true
         newDrawingLength = Settings.load("newDrawingLength") ?? 2
         scrubsSound = Settings.load("scrubsSound") ?? true
+        savedRigs = Settings.load("savedRigs") ?? []
         savedVectors = document.vectors
         refreshThumbnails(document.drawingIDs)
         loadSounds()
@@ -161,6 +174,19 @@ final class StudioModel {
             show("The last save was interrupted, so this opened from the previous one.")
         }
     }
+
+    // MARK: Rig state
+
+    var selectedBone: UUID? { didSet { viewDirty = true } }
+    /// Dragging in the bone tool adds bones; otherwise it adjusts joints.
+    var addsBones = true
+    /// Dragging a hand or foot bends the whole limb.
+    var bendsLimbs = true
+    var paintsWeightAway = false
+    var weightRadius = 40.0
+    /// The rigged layer is shown unbent so it can be drawn on.
+    var showsRest = false { didSet { if showsRest != oldValue { canvasChanged() } } }
+    var savedRigs: [SavedRig] { didSet { Settings.save(savedRigs, "savedRigs") } }
 
     // MARK: Sound state
 
@@ -272,7 +298,8 @@ final class StudioModel {
         soundPlayer.prepare(document, sounds)
         if selectedClipID != nil && selectedClip == nil { selectedClipID = nil }
         checkVectorSelection()
-        if tool.needsVector && !isVector { tool = .brush }
+        if (tool.needsVector && !isVector) || (tool.needsRig && activeRig == nil) { tool = .brush }
+        if let b = selectedBone, activeRig?.bone(b) == nil { selectedBone = nil }
         canUndo = history.canUndo
         canRedo = history.canRedo
         currentFrame = max(0, currentFrame)
@@ -311,6 +338,12 @@ final class StudioModel {
         guard let layer = activeLayer else { show("Add a layer to draw on."); return false }
         if layer.isLocked { show("“\(layer.name)” is locked."); return false }
         if !layer.isVisible { show("“\(layer.name)” is hidden."); return false }
+        // Artwork is drawn in its rest pose; paint on a bent picture would land in the wrong place.
+        if !tool.needsRig, !showsRest, let rig = activeRig, !rig.pose(at: Double(currentFrame)).isRest {
+            showsRest = true
+            show("Showing the rest pose so you can draw. Pick the Pose tool to see it posed again.")
+            return false
+        }
         return true
     }
 
@@ -359,7 +392,7 @@ final class StudioModel {
         // Look at the page from inside the layer, so the fill lands where the lines appear.
         if !fillUsesAllLayers { seen.layers[0].motion = nil }
         let space = fillUsesAllLayers ? activeMatrix.inverted() : .identity
-        let px = renderer.pixels(seen, frame: currentFrame, background: fillUsesAllLayers, space: space)
+        let px = renderer.pixels(seen, frame: currentFrame, background: fillUsesAllLayers, space: space, restingRig: restingRig)
         guard let area = FloodFill.mask(pixels: px, width: document.width, height: document.height, x: x, y: y, tolerance: fillTolerance, grow: 1) else { return }
         let mode: Paint.Mode = layer.alphaLock ? .paintInsideAlpha : .paint
         paint("Fill") { renderer.fill(mask: area.mask, bounds: area.bounds, drawing: $0, paint: Paint(color: color, opacity: 1, mode: mode)) }
@@ -435,6 +468,9 @@ final class StudioModel {
         if old == .lasso { finishSelection() }
         if old == .pen { finishPen() }
         if old == .points { deselectShapes() }
+        if tool.needsRig || tool == .move { showsRest = false }
+        if tool.needsRig || old.needsRig { canvasChanged() }
+        if tool.needsRig && activeRig == nil { tool = .brush; show("Add a rig in the Rig panel first.") }
         if tool.needsVector && !isVector { tool = .brush; show("That tool works on vector layers. Add one in the Layers panel.") }
         viewDirty = true
     }
@@ -484,6 +520,7 @@ final class StudioModel {
             }
         }
         renderer.prewarm(needed)
+        showsRest = false
         finishPen()
         deselectShapes()
         let start = !loops && currentFrame >= range.last ? range.first : currentFrame
@@ -630,6 +667,7 @@ final class StudioModel {
     func motion(of target: MotionTarget) -> Motion {
         switch target {
         case .camera: return document.camera?.motion ?? Motion()
+        case .rig(let id): return document.rigIndex(id).map { document.rigs![$0].asMotion } ?? Motion()
         case .layer(let id): return document.index(of: id).flatMap { document.layers[$0].motion } ?? Motion()
         }
     }
@@ -650,6 +688,11 @@ final class StudioModel {
         guard canMove(target) else { return }
         func apply(_ doc: inout AnimDocument) {
             switch target {
+            case .rig(let id):
+                guard let i = doc.rigIndex(id) else { return }
+                var m = doc.rigs![i].asMotion
+                change(&m)
+                doc.rigs![i].retime(m)
             case .camera:
                 guard doc.camera != nil else { return }
                 change(&doc.camera!.motion)
@@ -724,6 +767,10 @@ final class StudioModel {
     func activate(_ target: MotionTarget) {
         switch target {
         case .camera: editsCamera = true
+        case .rig(let id):
+            editsCamera = false
+            if activeRig?.id != id, let l = document.layers.last(where: { $0.rig == id }) { activate(l.id) }
+            tool = .pose
         case .layer(let id):
             editsCamera = false
             activate(id)
@@ -748,8 +795,10 @@ final class StudioModel {
         finishSelection()
         finishPen()
         deselectShapes()
+        let rig = activeRig?.id
         activeLayerID = layer
-        if tool.needsVector && !isVector { tool = .brush }
+        if activeRig?.id != rig { selectedBone = nil; showsRest = false }
+        if (tool.needsVector && !isVector) || (tool.needsRig && activeRig == nil) { tool = .brush }
         canvasChanged()
     }
 
@@ -764,7 +813,9 @@ final class StudioModel {
         layer.kind = vector ? .vector : nil
         edit("Add Layer") { $0.layers.insert(layer, at: at) }
         activeLayerID = layer.id
-        if tool.needsVector && !isVector { tool = .brush }
+        selectedBone = nil
+        showsRest = false
+        if (tool.needsVector && !isVector) || (tool.needsRig && activeRig == nil) { tool = .brush }
         canvasChanged()
     }
 

@@ -25,6 +25,13 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     private var action = Action.none
     private var builder: StrokeBuilder?
     var strokeDirty = false
+    // Bones being edited or posed; see CanvasView+Rig.swift.
+    var rigAction = RigAction.none
+    let heat = CALayer()
+    let boneFill = CAShapeLayer()
+    let bonePicked = CAShapeLayer()
+    let bonePins = CAShapeLayer()
+    var heatKey: HeatKey?
     // Vector drawing in progress; see CanvasView+Vector.swift.
     var vectorAction = VectorAction.none
     var vectorPoints: [VPoint] = []
@@ -81,6 +88,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         handles.fillColor = UIColor.white.cgColor
         handles.strokeColor = UIColor(Theme.accent).cgColor
         handles.lineWidth = 2
+        setUpRigLayers()
         trail.fillColor = nil
         trail.strokeColor = UIColor(Theme.playhead).cgColor
         trail.lineWidth = 1.5
@@ -176,7 +184,8 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         guard model.compositeDirty || model.viewDirty, metalLayer.drawableSize.width > 0, metalLayer.drawableSize.height > 0 else { return }
         if model.compositeDirty || shown == nil {
             let page = model.renderer.composite(model.document, frame: model.currentFrame, activeLayer: model.activeLayerID,
-                                                onion: model.isPlaying || model.looksThroughCamera ? nil : model.onion)
+                                                onion: model.isPlaying || model.looksThroughCamera ? nil : model.onion,
+                                                restingRig: model.isPlaying || model.looksThroughCamera ? nil : model.restingRig)
             shown = model.looksThroughCamera ? model.renderer.throughCamera(page, model.document, frame: model.currentFrame) : page
         }
         model.compositeDirty = false
@@ -197,6 +206,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         defer { CATransaction.commit() }
         handles.path = nil
         updateMotionMarks()
+        if updateRigMarks() { outline.path = nil; return }
         if updateVectorMarks() { return }
         if let s = model.selection {
             let corners = selectionCorners(s)
@@ -448,6 +458,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     private func begin(at p: CGPoint, _ t: UITouch) {
         let c = canvasPoint(p)
         action = .none
+        if beginRig(at: p, c) { return }
         if beginVector(at: p, c, t) { return }
         switch model.tool {
         case .brush, .eraser:
@@ -463,8 +474,8 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
             action = .shape(kind, from: c, to: c)
         case .move:
             if model.looksThroughCamera { model.show("Leave the camera view to move things.") } else { beginPose(at: p) }
-        case .pen, .points:
-            break // Handled by beginVector.
+        case .pen, .points, .bones, .pose, .weights:
+            break // Handled by beginVector and beginRig.
         case .fill:
             model.fill(at: c)
         case .eyedropper:
@@ -511,6 +522,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     }
 
     private func move(_ touches: [UITouch]) {
+        if moveRig(touches) { return }
         if moveVector(touches) { return }
         guard let last = touches.last else { return }
         let c = canvasPoint(last.preciseLocation(in: self))
@@ -566,6 +578,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     }
 
     private func end() {
+        endRig()
         endVector()
         switch action {
         case .stroke:
@@ -595,6 +608,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     }
 
     private func cancelAction() {
+        cancelRig()
         cancelVector()
         switch action {
         case .stroke, .shape: model.renderer.endPreview()

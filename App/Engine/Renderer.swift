@@ -81,6 +81,7 @@ final class Renderer {
     private let placePipeline: MTLRenderPipelineState
     private let displayPipeline: MTLRenderPipelineState
     private let cameraPipeline: MTLRenderPipelineState
+    private let meshPipeline: MTLRenderPipelineState
     private var picture: MTLTexture?
     private let compositePipeline: MTLComputePipelineState
     private let liftPipeline: MTLComputePipelineState
@@ -136,6 +137,7 @@ final class Renderer {
         }
         stampPipeline = try pipeline("stampVertex", "stampFragment", .r16Float, blend: over)
         placePipeline = try pipeline("placeVertex", "placeFragment", .rgba8Unorm, blend: over)
+        meshPipeline = try pipeline("meshVertex", "meshFragment", .rgba8Unorm, blend: over)
         cameraPipeline = try pipeline("fullVertex", "cameraFragment", .rgba8Unorm)
         displayPipeline = try pipeline("fullVertex", "displayFragment", .bgra8Unorm)
         paintPipelines = [
@@ -171,8 +173,8 @@ final class Renderer {
         #else
         let available = Int(os_proc_available_memory())
         #endif
-        // Vector pictures may add up to a third on top of this.
-        cacheCapacity = max(8, min(available / 4, 2_000_000_000) / (width * height * 4))
+        // Vector and bent pictures may add over half as much again on top of this.
+        cacheCapacity = max(8, min(available / 5, 2_000_000_000) / (width * height * 4))
     }
 
     private static func makeTexture(_ device: MTLDevice, _ w: Int, _ h: Int, _ format: MTLPixelFormat) -> MTLTexture? {
@@ -205,6 +207,7 @@ final class Renderer {
     func trimCache() {
         for (id, _) in cache.sorted(by: { $0.value.used < $1.value.used }).prefix(cache.count * 3 / 4) { cache[id] = nil }
         dropOldVectors(keeping: 2)
+        bent.removeAll()
     }
 
     /// nil when nothing has been drawn.
@@ -450,7 +453,8 @@ final class Renderer {
     /// `space` shifts the whole page, which lets the fill tool look at it from inside a moved layer.
     @discardableResult
     func composite(_ doc: AnimDocument, frame: Int, activeLayer: UUID? = nil, onion: OnionSettings? = nil,
-                   background: Bool = true, space: CGAffineTransform = .identity, wait: Bool = false) -> MTLTexture {
+                   background: Bool = true, space: CGAffineTransform = .identity, restingRig: UUID? = nil, wait: Bool = false) -> MTLTexture {
+        self.restingRig = restingRig
         var target = ping, spare = pong
         run(wait: wait) { commands in
             let pass = MTLRenderPassDescriptor()
@@ -471,10 +475,10 @@ final class Renderer {
 
             for (i, layer) in doc.layers.enumerated() {
                 if let onion, onion.isOn, layer.id == activeLayer, layer.isVisible {
-                    let near = layer.neighbors(of: frame, before: onion.showPrevious ? onion.previousCount : 0, after: onion.showNext ? onion.nextCount : 0)
+                    let near = onionFrames(doc, layer, frame, onion)
                     for (skins, color) in [(near.previous, onion.previousColor), (near.next, onion.nextColor)] {
                         for (step, skin) in skins.enumerated().reversed() {
-                            guard let d = drawn(doc, layer, skin.start, space, isSkin: true) else { continue }
+                            guard let d = drawn(doc, layer, skin, space, isSkin: true) else { continue }
                             blend(d.texture, clip: nil, LayerUniforms(tint: SIMD4(Float(color.r), Float(color.g), Float(color.b), 0.85),
                                                                       axes: d.axes, origin: d.origin,
                                                                       opacity: Float(onion.opacity(step: step, of: skins.count))))
@@ -550,19 +554,141 @@ final class Renderer {
         return paintBounds(of: t, near: area)
     }
 
+    /// Frames to ghost: neighboring drawings, or neighboring poses on a layer that is posed.
+    private func onionFrames(_ doc: AnimDocument, _ layer: AnimLayer, _ frame: Int, _ onion: OnionSettings) -> (previous: [Int], next: [Int]) {
+        let before = onion.showPrevious ? onion.previousCount : 0, after = onion.showNext ? onion.nextCount : 0
+        if let rig = doc.rig(for: layer), rig.keys.count > 1 {
+            if restingRig == rig.id { return ([], []) }
+            let frames = rig.keys.map(\.frame)
+            return (frames.filter { $0 < frame }.suffix(before).reversed(), Array(frames.filter { $0 > frame }.prefix(after)))
+        }
+        let near = layer.neighbors(of: frame, before: before, after: after)
+        return (near.previous.map(\.start), near.next.map(\.start))
+    }
+
+    // MARK: Rigs
+
+    /// A rig shown unbent while its bones are edited or its artwork is drawn on.
+    private var restingRig: UUID?
+    private enum SkinSource: Equatable { case tiles(TileMap), art(VectorArt) }
+    private struct SkinKey: Hashable { var drawing: UUID; var layer: UUID }
+    private struct CachedSkin {
+        var source: SkinSource
+        var bones: [Bone]
+        var softness: Double
+        var allowed: [UUID]?
+        var dabs: [WeightDab]
+        var skin: Skin
+        var version: Int
+    }
+    private var skins: [SkinKey: CachedSkin] = [:]
+    private var skinVersion = 0
+    private struct BentKey: Hashable { var drawing: UUID; var version: Int; var moves: [Double] }
+    private var bent: [BentKey: Cached] = [:]
+
+    /// How a rig's bones hold one drawing. Worked out once and kept until something it depends on changes.
+    func skin(_ rig: Rig, _ layer: AnimLayer, drawing: UUID, art: VectorArt?) -> (skin: Skin, version: Int)? {
+        let source = art.map { SkinSource.art($0) } ?? .tiles(tiles[drawing] ?? [:])
+        let key = SkinKey(drawing: drawing, layer: layer.id), dabs = layer.weights ?? []
+        // Poses don't matter here, only the bones at rest.
+        if var c = skins[key], c.source == source, c.bones == rig.bones, c.softness == rig.softness, c.allowed == layer.rigBones {
+            if c.dabs != dabs {
+                skinVersion += 1
+                c.dabs = dabs
+                c.skin.paint(dabs)
+                c.version = skinVersion
+                skins[key] = c
+            }
+            return (c.skin, c.version)
+        }
+        guard let cells = art.map({ Skin.Cells($0) }) ?? cells(of: drawing) else { return nil }
+        if skins.count > 60 { skins.removeAll() }
+        skinVersion += 1
+        let made = Skin(cells: cells, rig: rig, allowed: layer.rigBones, dabs: dabs)
+        skins[key] = CachedSkin(source: source, bones: rig.bones, softness: rig.softness, allowed: layer.rigBones, dabs: dabs, skin: made, version: skinVersion)
+        return (made, skinVersion)
+    }
+
+    private func cells(of drawing: UUID) -> Skin.Cells? {
+        guard let box = bounds(of: drawing), let t = texture(for: drawing) else { return nil }
+        var g = Skin.Cells(box: box, size: Skin.Cells.size(for: box))
+        let w = Int(box.width), h = Int(box.height)
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        px.withUnsafeMutableBytes { t.getBytes($0.baseAddress!, bytesPerRow: w * 4, from: MTLRegionMake2D(Int(box.minX), Int(box.minY), w, h), mipmapLevel: 0) }
+        for y in stride(from: 0, to: h, by: 2) {
+            for x in stride(from: 0, to: w, by: 2) where px[(y * w + x) * 4 + 3] > 12 { g.fill(Double(box.minX) + Double(x), Double(box.minY) + Double(y)) }
+        }
+        return g
+    }
+
+    /// The pose to bend a layer into, or nil when it should be shown as drawn.
+    private func bending(_ doc: AnimDocument, _ layer: AnimLayer, _ frame: Int) -> (rig: Rig, pose: RigPose)? {
+        guard let rig = doc.rig(for: layer), !rig.bones.isEmpty, rig.id != restingRig else { return nil }
+        let pose = rig.pose(at: Double(frame))
+        return pose.isRest ? nil : (rig, pose)
+    }
+
+    private func bentTexture(_ source: MTLTexture, drawing: UUID, skin: Skin, version: Int, moves: [Affine]) -> MTLTexture? {
+        useCounter += 1
+        let key = BentKey(drawing: drawing, version: version, moves: moves.flatMap { [$0.a, $0.b, $0.c, $0.d, $0.tx, $0.ty] })
+        if bent[key] != nil {
+            bent[key]!.used = useCounter
+            return bent[key]!.texture
+        }
+        while bent.count >= max(4, cacheCapacity / 4), let oldest = bent.min(by: { $0.value.used < $1.value.used })?.key { bent[oldest] = nil }
+        let g = skin.cells, cw = g.columns + 1
+        let to = skin.posed(moves)
+        let points = to.enumerated().map { k, p -> SIMD4<Float> in
+            let from = skin.corner(k)
+            return SIMD4(Float(p.x), Float(p.y), Float(from.x), Float(from.y))
+        }
+        // Only squares with paint in or beside them, or the empty ones would smear across the picture.
+        var index: [UInt32] = []
+        for r in 0..<g.rows {
+            for c in 0..<g.columns {
+                let k = r * cw + c, four = [k, k + 1, k + cw, k + cw + 1]
+                guard four.allSatisfy({ !skin.picks[$0].isEmpty }) else { continue }
+                index += [four[0], four[1], four[2], four[1], four[3], four[2]].map(UInt32.init)
+            }
+        }
+        guard !index.isEmpty, let t = Self.makeTexture(device, width, height, .rgba8Unorm),
+              let pointBuffer = points.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }),
+              let indexBuffer = index.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { return nil }
+        var canvas = SIMD4<Float>(Float(width), Float(height), 0, 0)
+        let pass = MTLRenderPassDescriptor()
+        clear(pass, t)
+        run { commands in
+            guard let e = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
+            e.setRenderPipelineState(meshPipeline)
+            e.setVertexBuffer(pointBuffer, offset: 0, index: 0)
+            e.setVertexBytes(&canvas, length: 16, index: 1)
+            e.setFragmentTexture(source, index: 0)
+            e.drawIndexedPrimitives(type: .triangle, indexCount: index.count, indexType: .uint32, indexBuffer: indexBuffer, indexBufferOffset: 0)
+            e.endEncoding()
+        }
+        bent[key] = Cached(texture: t, used: useCounter)
+        return t
+    }
+
     /// A layer's picture at a frame and how to place it on the page, or nil if there's nothing to show.
     private func drawn(_ doc: AnimDocument, _ layer: AnimLayer, _ frame: Int, _ space: CGAffineTransform,
                        isSkin: Bool = false) -> (texture: MTLTexture, axes: SIMD4<Float>, origin: SIMD4<Float>)? {
         let matrix = CGAffineTransform(doc.layerMatrix(layer, at: Double(frame))).concatenating(space)
         if layer.isVector {
             // Vector artwork is drawn in place, so it needs no further placing.
-            guard let e = layer.exposure(at: frame), let art = doc.art(layer, at: frame), !art.shapes.isEmpty,
-                  let t = vectorTexture(art, drawing: e.drawing, matrix: matrix) else { return nil }
+            guard let e = layer.exposure(at: frame), var art = doc.art(layer, at: frame), !art.shapes.isEmpty else { return nil }
+            if let b = bending(doc, layer, frame), let s = skin(b.rig, layer, drawing: e.drawing, art: art) { art = s.skin.deform(art, s.skin.ordered(b.rig.transforms(b.pose))) }
+            guard let t = vectorTexture(art, drawing: e.drawing, matrix: matrix) else { return nil }
             return (t, SIMD4(1, 0, 0, 1), SIMD4(0, 0, 0, 1))
         }
         guard let at = placement(matrix) else { return nil }
         if layer.id == liveLayer && !isSkin { return (live, at.axes, at.origin) }
-        return layer.exposure(at: frame).flatMap { texture(for: $0.drawing) }.map { ($0, at.axes, at.origin) }
+        guard let drawing = layer.exposure(at: frame)?.drawing, let flat = texture(for: drawing) else { return nil }
+        if let b = bending(doc, layer, frame), let s = skin(b.rig, layer, drawing: drawing, art: nil),
+           let t = bentTexture(flat, drawing: drawing, skin: s.skin, version: s.version, moves: s.skin.ordered(b.rig.transforms(b.pose))) {
+            return (t, at.axes, at.origin)
+        }
+        return (flat, at.axes, at.origin)
     }
 
     // MARK: Vector artwork
@@ -627,8 +753,8 @@ final class Renderer {
     }
 
     /// All pixels of a finished composite, RGBA with premultiplied alpha.
-    func pixels(_ doc: AnimDocument, frame: Int, background: Bool = true, space: CGAffineTransform = .identity) -> [UInt8] {
-        read(composite(doc, frame: frame, background: background, space: space, wait: true))
+    func pixels(_ doc: AnimDocument, frame: Int, background: Bool = true, space: CGAffineTransform = .identity, restingRig: UUID? = nil) -> [UInt8] {
+        read(composite(doc, frame: frame, background: background, space: space, restingRig: restingRig, wait: true))
     }
 
     private func read(_ t: MTLTexture) -> [UInt8] {

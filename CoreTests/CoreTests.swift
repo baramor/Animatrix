@@ -377,6 +377,139 @@ final class AudioTests: XCTestCase {
     }
 }
 
+final class RigTests: XCTestCase {
+    /// Upper bone, lower bone, hand, each 100 long, hanging off a body.
+    func arm() -> Rig {
+        var r = Rig(name: "r")
+        let body = Bone(name: "body", x: 0, y: 200, tipX: 0, tipY: 0)
+        let up = Bone(name: "up", parent: body.id, x: 0, y: 0, tipX: 100, tipY: 0)
+        let low = Bone(name: "low", parent: up.id, x: 100, y: 0, tipX: 200, tipY: 0)
+        let other = Bone(name: "other", parent: body.id, x: 0, y: 0, tipX: -100, tipY: 0)
+        for b in [low, other, up, body] { r.add(b) }
+        return r
+    }
+    func id(_ r: Rig, _ n: String) -> UUID { r.bones.first { $0.name == n }!.id }
+
+    func testChainAndStretch() {
+        let r = arm()
+        XCTAssertEqual(r.bones.first?.name, "body")
+        var p = RigPose(); p[id(r, "up")].rotation = 90; p[id(r, "low")].rotation = -90
+        var t = r.tip(id(r, "low"), r.transforms(p))
+        XCTAssertEqual(t.x, 100, accuracy: 1e-9); XCTAssertEqual(t.y, 100, accuracy: 1e-9)
+        p = RigPose(); p[id(r, "up")].stretch = 2; p[id(r, "body")].x = 10
+        t = r.tip(id(r, "low"), r.transforms(p))
+        XCTAssertEqual(t.x, 310, accuracy: 1e-9)
+        XCTAssertTrue(RigPose(bones: [:], pins: [UUID()]).isRest)
+    }
+    func testReachHitsTargetsAndRespectsLimits() {
+        var r = arm(); let low = id(r, "low")
+        XCTAssertEqual(r.limb(low).count, 2)
+        var rng = SplitMix64(state: 5), pose = RigPose()
+        for _ in 0..<300 {
+            let a = rng.signed() * .pi, d = 20 + abs(rng.signed()) * 175
+            pose = r.reach(low, x: cos(a) * d, y: sin(a) * d, from: pose)
+            let t = r.tip(low, r.transforms(pose))
+            XCTAssertLessThan(hypot(t.x - cos(a) * d, t.y - sin(a) * d), 0.5)
+        }
+        pose = r.reach(low, x: 900, y: 0, from: RigPose())
+        XCTAssertEqual(r.tip(low, r.transforms(pose)).x, 200, accuracy: 0.5)
+        let i = r.bones.firstIndex { $0.id == low }!
+        r.bones[i].minAngle = 0; r.bones[i].maxAngle = 120
+        for y in [80.0, -80, 30] {
+            pose = r.reach(low, x: 90, y: y, from: RigPose())
+            XCTAssertTrue((-1e-6...120.001).contains(pose[low].rotation), "\(pose[low].rotation)")
+        }
+    }
+    func testPinsHoldWhileBodyMovesAndBetweenKeys() {
+        var r = arm(); let low = id(r, "low"), body = id(r, "body")
+        var a = r.reach(low, x: 120, y: 60, from: RigPose()); a.pins = [low]
+        let b = r.keepingPins(a) { $0[body].x = 40; $0[body].y = -10 }
+        let t = r.tip(low, r.transforms(b))
+        XCTAssertEqual(t.x, 120, accuracy: 0.2); XCTAssertEqual(t.y, 60, accuracy: 0.2)
+        r.set(a, at: 0); r.set(b, at: 10)
+        for f in 1..<10 {
+            let q = r.tip(low, r.transforms(r.pose(at: Double(f))))
+            XCTAssertLessThan(hypot(q.x - 120, q.y - 60), 0.3, "frame \(f)")
+        }
+        r.repeats = true
+        XCTAssertEqual(r.pose(at: 13), r.pose(at: 3)); XCTAssertEqual(r.pose(at: 10), b)
+    }
+    func testEditingBones() {
+        var r = arm(); let up = id(r, "up"), low = id(r, "low"), body = id(r, "body")
+        r.setParent(low, of: body); XCTAssertNil(r.bone(body)!.parent)
+        r.moveJoint(of: up, tip: true, x: 90, y: 20)
+        XCTAssertEqual(r.bone(low)!.x, 90); XCTAssertEqual(r.bone(low)!.y, 20)
+        r.moveJoint(of: body, tip: true, x: 5, y: 5)
+        XCTAssertEqual(r.bone(up)!.x, 5); XCTAssertEqual(r.bone(id(r, "other"))!.x, 5)
+        r.set(RigPose(bones: [up: BonePose(rotation: 9)]), at: 0)
+        r.remove(up); XCTAssertEqual(r.bone(low)!.parent, body); XCTAssertTrue(r.keys[0].pose.isRest)
+    }
+    /// A body with an arm hanging beside it, two squares apart.
+    func figure() -> (Skin.Cells, Rig) {
+        var g = Skin.Cells(box: CGRect(x: 0, y: 0, width: 200, height: 200), size: 5)
+        for y in stride(from: 2.0, to: 200, by: 5) { for x in stride(from: 2.0, to: 200, by: 5) where x < 100 || (x > 115 && x < 145) || y < 20 { g.fill(x, y) } }
+        var r = Rig(name: "f")
+        let body = Bone(name: "body", x: 50, y: 195, tipX: 50, tipY: 10), up = Bone(name: "up", parent: body.id, x: 130, y: 10, tipX: 130, tipY: 100)
+        r.add(body); r.add(up); r.add(Bone(name: "low", parent: up.id, x: 130, y: 100, tipX: 130, tipY: 195))
+        return (g, r)
+    }
+    func testSkinFollowsPaintNotJustDistance() {
+        let (g, r) = figure(), s = Skin(cells: g, rig: r)
+        func w(_ x: Double, _ y: Double, _ n: String) -> Double {
+            let k = (0..<s.corners).min { hypot(s.corner($0).x - x, s.corner($0).y - y) < hypot(s.corner($1).x - x, s.corner($1).y - y) }!
+            XCTAssertEqual(s.picks[k].reduce(0) { $0 + $1.weight }, 1, accuracy: 1e-6)
+            return s.weight(k, id(r, n))
+        }
+        XCTAssertGreaterThan(w(95, 170, "body"), 0.95); XCTAssertGreaterThan(w(120, 170, "low"), 0.95); XCTAssertGreaterThan(w(130, 60, "up"), 0.9)
+        XCTAssertGreaterThan(w(130, 100, "up"), 0.3); XCTAssertGreaterThan(w(130, 100, "low"), 0.3)
+        var p = RigPose(); p[id(r, "low")].rotation = 90
+        let t = s.ordered(r.transforms(p))
+        let hand = s.deform(130, 190, t); XCTAssertEqual(hand.x, 40, accuracy: 3); XCTAssertEqual(hand.y, 100, accuracy: 3)
+        let still = s.deform(60, 120, t); XCTAssertEqual(still.x, 60, accuracy: 0.5)
+        var painted = s
+        painted.paint([WeightDab(bone: id(r, "body"), x: 130, y: 180, radius: 30, strength: 1)])
+        XCTAssertLessThan(abs(painted.deform(130, 180, t).x - 130), 8)
+        painted.paint([]); XCTAssertEqual(painted.deform(130, 190, t).x, hand.x)
+        let only = Skin(cells: g, rig: r, allowed: [id(r, "body")])
+        XCTAssertEqual(only.deform(130, 190, only.ordered(r.transforms(p))).x, 130, accuracy: 1e-6)
+    }
+    func testVectorArtBendsSmoothly() throws {
+        var bar = VShape.shape(.rectangle, from: CGPoint(x: 0, y: -10), to: CGPoint(x: 200, y: 10), even: false)
+        bar.fill = VFill(color: .black)
+        var r = arm(); r.remove(id(r, "body")); r.remove(id(r, "other"))
+        let art = VectorArt(shapes: [bar]), s = Skin(cells: Skin.Cells(art)!, rig: r)
+        XCTAssertEqual(s.deform(art, s.ordered(r.transforms(RigPose()))).shapes[0].bounds!.width, 200, accuracy: 0.5)
+        var p = RigPose(); p[id(r, "low")].rotation = 90
+        let b = s.deform(art, s.ordered(r.transforms(p))).shapes[0].bounds!
+        XCTAssertEqual(b.maxY, 100, accuracy: 4); XCTAssertEqual(b.maxX, 110, accuracy: 6)
+        var doc = AnimDocument.new(name: "d", width: 300, height: 300, fps: 24)
+        doc.layers[0].kind = .vector; doc.layers[0].rig = r.id; doc.vectors[doc.layers[0].exposures[0].drawing] = art
+        r.set(p, at: 0); r.set(RigPose(), at: 20); doc.rigs = [r]
+        XCTAssertEqual(doc.frameCount, 21); XCTAssertEqual(doc.posedArt(doc.layers[0], at: 0)!.bounds!.maxY, 100, accuracy: 4)
+        XCTAssertEqual(try JSONDecoder().decode(AnimDocument.self, from: JSONEncoder().encode(doc)).rigs, doc.rigs)
+    }
+    func testPersonWalks() {
+        let r = RigLibrary.person(in: CGRect(x: 100, y: 50, width: 400, height: 800))
+        XCTAssertEqual(r.bones.count, 15)
+        for m in RigLibrary.Move.allCases {
+            let k = RigLibrary.keys(m, for: r, start: 5, fps: 24)
+            XCTAssertEqual(k.first!.frame, 5); XCTAssertTrue(zip(k, k.dropFirst()).allSatisfy { $0.frame < $1.frame }, m.title)
+            for b in r.bones { XCTAssertEqual(k.first!.pose[b.id].rotation, k.last!.pose[b.id].rotation, accuracy: 0.01, "\(m.title) \(b.name)") }
+        }
+        let walk = RigLibrary.keys(.walkRight, for: r, start: 0, fps: 24)
+        let l = r.bone(role: "shin.L")!.id
+        let xs = walk.map { r.tip(l, r.transforms($0.pose)).x - r.joint(r.bone(role: "thigh.L")!.id, r.transforms($0.pose)).x }
+        XCTAssertGreaterThan(xs.max()!, 60); XCTAssertLessThan(xs.min()!, -60)
+    }
+    func testSkinSpeed() {
+        var g = Skin.Cells(box: CGRect(x: 0, y: 0, width: 1000, height: 1000), size: 14)
+        g.filled = g.filled.map { _ in true }
+        let start = Date()
+        _ = Skin(cells: g, rig: RigLibrary.person(in: CGRect(x: 0, y: 0, width: 1000, height: 1000)))
+        print("SKIN SPEED", Date().timeIntervalSince(start))
+    }
+}
+
 final class StorageTests: XCTestCase {
     var root: URL!
     override func setUp() { root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString) }

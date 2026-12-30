@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum PanelKind: String, CaseIterable, Codable, Identifiable {
-    case color, brush, layers, shape, motion, sound, onion, guides
+    case color, brush, layers, shape, motion, rig, sound, onion, guides
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -10,6 +10,7 @@ enum PanelKind: String, CaseIterable, Codable, Identifiable {
         case .layers: return "Layers"
         case .motion: return "Motion"
         case .shape: return "Shape"
+        case .rig: return "Rig"
         case .sound: return "Sound"
         case .onion: return "Onion Skin"
         case .guides: return "Guides and Input"
@@ -22,6 +23,7 @@ enum PanelKind: String, CaseIterable, Codable, Identifiable {
         case .layers: return "square.3.layers.3d"
         case .motion: return "point.topleft.down.to.point.bottomright.curvepath"
         case .shape: return "square.on.circle"
+        case .rig: return "figure.walk"
         case .sound: return "waveform"
         case .onion: return "circle.dotted.circle"
         case .guides: return "grid"
@@ -102,7 +104,7 @@ struct StudioView: View {
                     }
                 }
             }
-            .overlay(alignment: .bottom) { VStack(spacing: 8) { VectorBar(model: model); SelectionBar(model: model) }.padding(.bottom, 16) }
+            .overlay(alignment: .bottom) { VStack(spacing: 8) { RigBar(model: model); VectorBar(model: model); SelectionBar(model: model) }.padding(.bottom, 16) }
             .overlay(alignment: .top) { notice }
             .overlay(alignment: .topLeading) { cameraBadge }
             .overlay(alignment: .bottomLeading) { if workspace.isFullScreen { fullScreenControls } }
@@ -117,6 +119,7 @@ struct StudioView: View {
         case .layers: LayersPanel(model: model)
         case .motion: MotionPanel(model: model)
         case .shape: ShapePanel(model: model)
+        case .rig: RigPanel(model: model)
         case .sound: SoundPanel(model: model)
         case .onion: OnionPanel(model: model)
         case .guides: GuidesPanel(model: model)
@@ -252,7 +255,7 @@ struct FloatingPanel<Content: View>: View {
     @GestureState private var drag = CGSize.zero
 
     private let width: CGFloat = 288
-    private var saved: CGSize { workspace.saved.offsets[kind.rawValue] ?? CGSize(width: kind == .layers || kind == .motion || kind == .shape || kind == .sound ? 0 : -300, height: 0) }
+    private var saved: CGSize { workspace.saved.offsets[kind.rawValue] ?? CGSize(width: kind == .layers || kind == .motion || kind == .shape || kind == .sound || kind == .rig ? 0 : -300, height: 0) }
 
     private func clamp(_ o: CGSize) -> CGSize {
         CGSize(width: min(0, max(-(space.width - width - 24), o.width)), height: max(0, min(space.height - 80, o.height)))
@@ -329,7 +332,7 @@ struct ToolRail: View {
         VStack(spacing: 8) {
             ScrollView(showsIndicators: false) {
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(42), spacing: 2), count: isShort ? 2 : 1), spacing: 2) {
-                    ForEach(Tool.allCases.filter { !$0.needsVector || model.isVector }, id: \.self) { tool in
+                    ForEach(Tool.allCases.filter { (!$0.needsVector || model.isVector) && (!$0.needsRig || model.activeRig != nil) }, id: \.self) { tool in
                         IconButton(title: tool.title, symbol: tool.symbol, isOn: model.tool == tool, size: 42) { model.tool = tool }
                             .keyboardShortcut(tool.shortcut, modifiers: [])
                     }

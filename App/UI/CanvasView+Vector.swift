@@ -17,7 +17,7 @@ extension CanvasUIView {
     /// Returns true if it dealt with the touch.
     func beginVector(at p: CGPoint, _ c: CGPoint, _ t: UITouch) -> Bool {
         let tool = model.tool
-        guard model.isVector, tool != .move, tool != .eyedropper else { return false }
+        guard model.isVector, tool != .move, tool != .eyedropper, !tool.needsRig else { return false }
         guard model.canPaint(), !model.leaveMorph() else { return true }
         vectorStart = p
         vectorMoved = false
@@ -40,7 +40,7 @@ extension CanvasUIView {
             beginPen(at: p, c, brush)
         case .points:
             beginPoints(at: p, c, t)
-        case .lasso, .move, .eyedropper:
+        case .lasso, .move, .eyedropper, .bones, .pose, .weights:
             return false
         }
         return true
@@ -204,7 +204,7 @@ extension CanvasUIView {
 
     /// Outlines, points and handles. Returns false if there are none to show.
     func updateVectorMarks() -> Bool {
-        guard model.isVector, !model.isPlaying, !model.looksThroughCamera else { return false }
+        guard model.isVector, !model.isPlaying, !model.looksThroughCamera, model.activeRig == nil || model.showsRest || model.tool != .points || model.activeRigPose?.isRest == true else { return false }
         var m = art
         var shapes: [VShape] = []
         var chosen: Int?

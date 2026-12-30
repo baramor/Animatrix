@@ -191,6 +191,19 @@ fragment float4 placeFragment(PlaceOut in [[stage_in]], texture2d<float> t [[tex
     return u.canvas.z > 0.5 ? t.sample(crisp, in.uv) : t.sample(smooth, in.uv);
 }
 
+// MARK: Bending artwork with bones
+
+vertex PlaceOut meshVertex(uint v [[vertex_id]], const device float4 *points [[buffer(0)]], constant float4 &canvas [[buffer(1)]]) {
+    PlaceOut o;                                            // points hold: moved x, y, original x, y
+    o.position = canvasToClip(points[v].xy, canvas.xy);
+    o.uv = points[v].zw / canvas.xy;
+    return o;
+}
+fragment float4 meshFragment(PlaceOut in [[stage_in]], texture2d<float> t [[texture(0)]]) {
+    constexpr sampler smooth(filter::linear, address::clamp_to_zero);
+    return t.sample(smooth, in.uv);
+}
+
 // MARK: Camera
 
 struct CameraUniforms { float4 axes; float4 origin; };     // picture pixels to page pixels
