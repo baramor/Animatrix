@@ -29,6 +29,16 @@ struct ProjectStore {
     private func cels(_ f: URL) -> URL { f.appendingPathComponent("cels", isDirectory: true) }
     private func cel(_ f: URL, _ id: UUID) -> URL { cels(f).appendingPathComponent("\(id.uuidString).cel") }
     private func vector(_ f: URL, _ id: UUID) -> URL { cels(f).appendingPathComponent("\(id.uuidString).vector") }
+    private func audioFolder(_ f: URL) -> URL { f.appendingPathComponent("audio", isDirectory: true) }
+    func audioURL(_ id: UUID, _ file: String) -> URL { audioFolder(folder(id)).appendingPathComponent(file) }
+
+    /// Copies a sound into the project and returns its new file name.
+    func addAudio(_ source: URL, to id: UUID) throws -> String {
+        try fm.createDirectory(at: audioFolder(folder(id)), withIntermediateDirectories: true)
+        let name = "\(UUID().uuidString).\(source.pathExtension.isEmpty ? "caf" : source.pathExtension.lowercased())"
+        try fm.copyItem(at: source, to: audioURL(id, name))
+        return name
+    }
     func thumbnailURL(_ id: UUID) -> URL { folder(id).appendingPathComponent("thumbnail.png") }
 
     /// Writes changed drawings first and the manifest last, so an interrupted
@@ -59,7 +69,8 @@ struct ProjectStore {
 
     func load(_ id: UUID, codecTag: UInt8) throws -> Loaded {
         let f = folder(id)
-        guard var (doc, usedBackup) = readDocument(f) else { throw StoreError.unreadable(f.lastPathComponent) }
+        guard let (read, usedBackup) = readDocument(f) else { throw StoreError.unreadable(f.lastPathComponent) }
+        var doc = read
         var tiles: [UUID: TileMap] = [:]
         var lost = 0
         for drawing in doc.drawingIDs {
@@ -104,10 +115,14 @@ struct ProjectStore {
         return doc
     }
 
-    /// Deletes files for drawings the film no longer uses. Only safe when no undo
+    /// Deletes files for drawings and sounds the film no longer uses. Only safe when no undo
     /// history can bring them back, so it runs when a project is opened.
     func removeUnusedDrawings(_ document: AnimDocument) {
         let used = document.drawingIDs
+        let heard = document.audioFiles
+        for file in (try? fm.contentsOfDirectory(at: audioFolder(folder(document.id)), includingPropertiesForKeys: nil)) ?? [] where !heard.contains(file.lastPathComponent) {
+            try? fm.removeItem(at: file)
+        }
         let files = (try? fm.contentsOfDirectory(at: cels(folder(document.id)), includingPropertiesForKeys: nil)) ?? []
         for file in files where ["cel", "vector"].contains(file.pathExtension) {
             if let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent), !used.contains(id) {

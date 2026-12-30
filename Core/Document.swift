@@ -103,6 +103,8 @@ struct AnimLayer: Codable, Hashable, Identifiable {
     /// Optional so films saved before motion existed still open.
     var motion: Motion?
     var kind: Kind?
+    /// Mouth chart: which drawing shows each `Mouth`, by raw value.
+    var mouths: [String: UUID]?
 
     enum Kind: String, Codable { case vector }
     var isVector: Bool { kind == .vector }
@@ -127,13 +129,16 @@ struct AnimDocument: Codable, Hashable, Identifiable {
     var layers: [AnimLayer]
     var playbackRange: FrameRange?
     var camera: Camera?
+    var audio: [AudioTrack]?
+    /// When true the film is only as long as its drawings, however long the sound is.
+    var ignoresAudioLength: Bool?
     var created = Date()
     var modified = Date()
     /// Artwork of vector drawings. Saved in its own files, so it is left out of `CodingKeys`.
     var vectors: [UUID: VectorArt] = [:]
 
     enum CodingKeys: String, CodingKey {
-        case formatVersion, id, name, width, height, fps, background, transparentBackground, layers, playbackRange, camera, created, modified
+        case formatVersion, id, name, width, height, fps, background, transparentBackground, layers, playbackRange, camera, audio, ignoresAudioLength, created, modified
     }
 
     static let frameRates = [12, 15, 24, 25, 30, 48, 60]
@@ -148,7 +153,8 @@ struct AnimDocument: Codable, Hashable, Identifiable {
     var frameCount: Int {
         let drawings = layers.map { $0.exposures.last?.end ?? 0 }.max() ?? 0
         let keys = (layers.map(\.motion) + [camera?.motion]).compactMap { $0?.keys.last?.frame }.max() ?? 0
-        return max(1, drawings, keys + 1)
+        let sound = ignoresAudioLength == true ? 0 : audioTracks.flatMap(\.clips).map { $0.end(fps) }.max() ?? 0
+        return max(1, drawings, keys + 1, sound)
     }
 
     /// The range that plays and exports, kept inside the film.
@@ -159,7 +165,10 @@ struct AnimDocument: Codable, Hashable, Identifiable {
         return FrameRange(first: first, last: min(max(r.last, first), end))
     }
 
-    var drawingIDs: Set<UUID> { Set(layers.flatMap { $0.exposures.map(\.drawing) }) }
+    var audioTracks: [AudioTrack] { audio ?? [] }
+    var audioFiles: Set<String> { Set(audioTracks.flatMap { $0.clips.map(\.file) }) }
+
+    var drawingIDs: Set<UUID> { Set(layers.flatMap { $0.exposures.map(\.drawing) + Array(($0.mouths ?? [:]).values) }) }
 
     func index(of layer: UUID) -> Int? { layers.firstIndex { $0.id == layer } }
 

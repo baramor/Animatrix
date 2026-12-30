@@ -7,7 +7,7 @@ final class StudioUITests: XCTestCase {
     override func setUp() {
         continueAfterFailure = true
         XCUIDevice.shared.orientation = .landscapeLeft
-        app.launchArguments = ["-fresh", "-demo"]
+        app.launchArguments = ["-fresh", "-demo"] + (name.contains("Sound") ? ["-voice"] : [])
         app.launch()
         XCTAssertTrue(app.otherElements["Canvas"].firstMatch.waitForExistence(timeout: 60) || app.buttons["Play"].waitForExistence(timeout: 10))
     }
@@ -98,6 +98,26 @@ final class StudioUITests: XCTestCase {
         shot("morph")
         app.buttons["Play"].tap()
         app.buttons["Stop"].tap()
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    func testSoundAndLipSync() {
+        app.buttons["Close Layers"].tap()
+        app.buttons["Sound"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Suggest Mouth Shapes"].waitForExistence(timeout: 20), "the sound is picked after import")
+        app.buttons["Suggest Mouth Shapes"].tap()
+        XCTAssertTrue(app.buttons["O mouth"].waitForExistence(timeout: 20), "a mouth layer appears with its palette")
+        shot("sound")
+        at(0.9, 0.55).press(forDuration: 0.05, thenDragTo: at(0.9, 0.15))
+        app.buttons["O mouth"].tap()
+        shot("mouths")
+        app.buttons["Close Sound"].tap()
+        app.buttons["Play"].tap()
+        sleep(2)
+        shot("sound_playing")
+        app.buttons["Stop"].tap()
+        app.buttons["Export"].tap()
+        XCTAssertTrue(app.switches["Include sound"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual(app.state, .runningForeground)
     }
 

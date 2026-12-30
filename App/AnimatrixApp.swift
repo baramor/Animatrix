@@ -37,6 +37,7 @@ struct RootView: View {
                 UserDefaults.standard.removePersistentDomain(forName: Bundle.main.bundleIdentifier ?? "")
             }
             if studio == nil, flags.contains("-demo") { openDemo() }
+            if flags.contains("-voice"), let studio, let url = try? SelfTest.voice() { await studio.importSound(url, name: "Voice", at: 0) }
         }
         #endif
     }

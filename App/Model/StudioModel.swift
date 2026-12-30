@@ -151,14 +151,29 @@ final class StudioModel {
         onion = Settings.load("onion") ?? OnionSettings()
         fingerDraws = Settings.load("fingerDraws") ?? true
         newDrawingLength = Settings.load("newDrawingLength") ?? 2
+        scrubsSound = Settings.load("scrubsSound") ?? true
         savedVectors = document.vectors
         refreshThumbnails(document.drawingIDs)
+        loadSounds()
         if loaded.lostDrawings > 0 {
             show("\(loaded.lostDrawings) damaged drawing\(loaded.lostDrawings == 1 ? "" : "s") could not be read and will appear blank.")
         } else if loaded.usedBackup {
             show("The last save was interrupted, so this opened from the previous one.")
         }
     }
+
+    // MARK: Sound state
+
+    var sounds: [String: Sound] = [:]
+    var selectedClipID: UUID?
+    var isLoadingSound = false
+    var isListening = false
+    var isRecording = false
+    var recordingLevel = 0.0
+    var scrubsSound: Bool { didSet { Settings.save(scrubsSound, "scrubsSound") } }
+    @ObservationIgnored let soundPlayer = SoundPlayer()
+    @ObservationIgnored let recorder = VoiceRecorder()
+    @ObservationIgnored var recordingStart = 0
 
     // MARK: Vector state
 
@@ -254,6 +269,8 @@ final class StudioModel {
     private func changed(_ drawings: [UUID]) {
         if document.camera == nil { editsCamera = false; looksThroughCamera = false }
         if document.index(of: activeLayerID) == nil { activeLayerID = document.layers.last?.id ?? UUID() }
+        soundPlayer.prepare(document, sounds)
+        if selectedClipID != nil && selectedClip == nil { selectedClipID = nil }
         checkVectorSelection()
         if tool.needsVector && !isVector { tool = .brush }
         canUndo = history.canUndo
@@ -447,9 +464,16 @@ final class StudioModel {
         if let f = direction > 0 ? starts.first(where: { $0 > currentFrame }) : starts.last(where: { $0 < currentFrame }) { go(to: f) }
     }
 
-    func togglePlayback() { isPlaying ? stop() : play() }
+    func togglePlayback() { isRecording ? finishRecording() : (isPlaying ? stop() : play()) }
 
-    private func play() {
+    /// Drags the playhead, with a blip of sound at each frame.
+    func scrub(to frame: Int) {
+        guard max(0, frame) != currentFrame else { return }
+        go(to: frame)
+        if scrubsSound && !isRecording { soundPlayer.scrub(document, sounds, frame: currentFrame) }
+    }
+
+    func play(silently: Bool = false) {
         finishSelection()
         let range = document.activeRange
         guard range.count > 1 else { show("Add another drawing to play."); return }
@@ -463,8 +487,12 @@ final class StudioModel {
         finishPen()
         deselectShapes()
         let start = !loops && currentFrame >= range.last ? range.first : currentFrame
-        clock = PlaybackClock(range: range, startFrame: start, fps: Double(document.fps) * speed, loops: loops)
-        playStart = CACurrentMediaTime()
+        let repeats = loops && !silently
+        let clock = PlaybackClock(range: range, startFrame: start, fps: Double(document.fps) * speed, loops: repeats)
+        self.clock = clock
+        // Sound plays at normal speed only; slowed down it would no longer be speech.
+        let heard = speed == 1 && !silently ? soundPlayer.play(document, sounds, range: range, from: clock.startFrame, loops: repeats) : nil
+        playStart = heard ?? CACurrentMediaTime()
         droppedFrames = 0
         isPlaying = true
         canvasChanged()
@@ -474,11 +502,13 @@ final class StudioModel {
         guard isPlaying else { return }
         isPlaying = false
         clock = nil
+        soundPlayer.stop()
         canvasChanged()
     }
 
     /// Called by the canvas on every screen refresh.
     func tick() {
+        if isRecording { recordingLevel = recorder.level }
         guard isPlaying, var c = clock else { return }
         let frame = c.advance(to: CACurrentMediaTime() - playStart)
         clock = c

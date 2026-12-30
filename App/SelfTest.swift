@@ -7,6 +7,33 @@ import UIKit
 /// `-selftest` launch argument; results are printed to the console.
 @MainActor
 enum SelfTest {
+    /// Writes a short made-up voice: "ma", "oh", a pause, then "ee".
+    static func voice() throws -> URL {
+        let rate = 22_050.0
+        var out: [Float] = []
+        func add(_ f: [Double], _ seconds: Double) {
+            let n = Int(seconds * rate)
+            var x = (0..<n).map { $0 % 176 == 0 ? 1.0 : 0.0 }
+            for hz in f {
+                let r = exp(-.pi * 90 / rate), b = 2 * r * cos(2 * .pi * hz / rate), c = -r * r
+                var p = 0.0, q = 0.0
+                for i in 0..<n { let y = x[i] + b * p + c * q; q = p; p = y; x[i] = y }
+            }
+            let top = max(1e-9, x.map(abs).max() ?? 1)
+            out += x.map { Float($0 / top * 0.6) }
+        }
+        func rest(_ seconds: Double) { out += [Float](repeating: 0, count: Int(seconds * rate)) }
+        add([750, 1200, 2500], 0.5); rest(0.08); add([470, 850, 2450], 0.5); rest(0.4); add([300, 2250, 3000], 0.52)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Voice-\(UUID().uuidString).wav")
+        let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!
+        let file = try AVAudioFile(forWriting: url, settings: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false])
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(out.count))!
+        buffer.frameLength = AVAudioFrameCount(out.count)
+        for i in out.indices { buffer.floatChannelData![0][i] = out[i] }
+        try file.write(from: buffer)
+        return url
+    }
+
     static func run() async {
         var failures = 0
         func check(_ name: String, _ passed: Bool, _ detail: String = "") {
@@ -182,24 +209,47 @@ enum SelfTest {
             check("painted copy matches the vectors", (0..<8).allSatisfy { r.pixels(m.document, frame: $0) == sharp[$0] })
             m.undo()
 
+            // Sound: two seconds of voice, resampled on the way in.
+            await m.importSound(try voice(), name: "Voice", at: 0)
+            check("sound imports", abs((m.selectedClip?.duration ?? 0) - 2) < 0.01 && m.document.frameCount == 24, "\(m.selectedClip?.duration ?? 0) s, \(m.document.frameCount) frames")
+            if let clip = m.selectedClip {
+                await m.suggestMouths(for: clip, words: "")
+                let shapes = m.activeLayer?.exposures.compactMap { m.activeLayer?.mouth(of: $0) } ?? []
+                check("mouths follow the voice", shapes.contains(.a) && shapes.contains(.o) && shapes.contains(.e) && shapes.contains(.rest), "\(shapes.map(\.rawValue))")
+                m.go(to: 1)
+                m.setMouth(.f)
+                check("mouth changes by hand", m.activeExposure.flatMap { m.activeLayer?.mouth(of: $0) } == .f)
+                let shown = r.pixels(m.document, frame: 1)
+                m.editArt("Restyle") { $0.shapes[0].fill = VFill(color: RGBA(r: 0, g: 0, b: 1)) }
+                check("restyling a mouth shows", r.pixels(m.document, frame: 1) != shown)
+            }
+
             // Save and reopen.
             let frames = (0..<m.document.frameCount).map { r.pixels(m.document, frame: $0) }
             m.saveNow()
             check("saves", m.saveState == .saved)
             let again = try StudioModel(loaded: store.load(film.id, codecTag: 1), store: store)
+            for _ in 0..<40 where again.sounds.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+            check("sound comes back", again.sounds.count == 1 && again.document.audioTracks == m.document.audioTracks)
             check("reopened film matches", (0..<again.document.frameCount).map { again.renderer.pixels(again.document, frame: $0) } == frames, "\(frames.count) frames")
 
             // Exports.
             for format in ExportOptions.Format.allCases {
                 do {
                     let options = ExportOptions(format: format, scale: 0.5, transparent: format.allowsTransparency, repeats: 2)
-                    let url = try await Exporter(renderer: r, document: m.document, currentFrame: 0, options: options).run { _ in }
+                    let url = try await Exporter(renderer: r, document: m.document, currentFrame: 0, options: options, sounds: m.sounds).run { _ in }
                     let expected = m.document.frameCount * 2
                     switch format {
                     case .mp4, .mov:
                         let asset = AVURLAsset(url: url)
                         let seconds = try await asset.load(.duration).seconds
                         let size = try await asset.loadTracks(withMediaType: .video)[0].load(.naturalSize)
+                        let heard = try await asset.loadTracks(withMediaType: .audio)
+                        let length = try await heard.first?.load(.timeRange).duration.seconds ?? 0
+                        check("\(format.rawValue) has sound", abs(length - Double(expected) / 12) < 0.1, "\(length) s")
+                        let back = try SoundReader.read(url)
+                        let peak = back.peaks[5..<40].max() ?? 0
+                        check("\(format.rawValue) sound is audible", peak > 0.4 && peak < 0.8, "\(peak)")
                         check("export \(format.rawValue)", abs(seconds - Double(expected) / 12) < 0.02 && size == CGSize(width: 300, height: 200), "\(seconds) s, \(size)")
                     case .gif, .apng, .still:
                         let source = CGImageSourceCreateWithURL(url as CFURL, nil)
@@ -223,6 +273,7 @@ enum SelfTest {
             m.tick()
             check("playback advances", m.isPlaying && m.currentFrame > 0, "frame \(m.currentFrame)")
             m.stop()
+            m.soundPlayer.shutDown()
             try? FileManager.default.removeItem(at: root)
         } catch { check("setup", false, error.localizedDescription) }
         print("SELFTEST done, \(failures) failed")

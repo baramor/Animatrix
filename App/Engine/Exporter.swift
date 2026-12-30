@@ -19,6 +19,7 @@ struct ExportOptions {
         }
         /// MP4 has no alpha channel; the MOV option exists for it.
         var allowsTransparency: Bool { self != .mp4 }
+        var hasSound: Bool { self == .mp4 || self == .mov }
         var isOneFrame: Bool { self == .still || self == .svg }
     }
     var format: Format = .mp4
@@ -26,6 +27,7 @@ struct ExportOptions {
     var transparent = false
     /// Repeats the range, which suits short cycles.
     var repeats = 1
+    var includesSound = true
 }
 
 enum ExportError: LocalizedError {
@@ -43,6 +45,7 @@ struct Exporter {
     let document: AnimDocument
     let currentFrame: Int
     let options: ExportOptions
+    var sounds: [String: Sound] = [:]
 
     /// Video encoders need even dimensions.
     var outputSize: (w: Int, h: Int) {
@@ -168,12 +171,24 @@ struct Exporter {
             kCVPixelBufferWidthKey as String: w, kCVPixelBufferHeightKey as String: h,
         ])
         writer.add(input)
+        var sound: SoundTrackWriter?
+        if options.includesSound && document.audioTracks.contains(where: { !$0.isMuted && !$0.clips.isEmpty }) {
+            let range = document.activeRange, fps = Double(document.fps), tracks = document.audioTracks, sounds = sounds, rate = document.fps
+            let mix = await Task.detached(priority: .userInitiated) {
+                AudioMixer.mix(tracks, sounds: sounds, fps: rate, from: Double(range.first) / fps, duration: Double(range.count) / fps)
+            }.value
+            sound = SoundTrackWriter(left: mix.left, right: mix.right, repeats: options.repeats)
+            if let s = sound, writer.canAdd(s.input) { writer.add(s.input) } else { sound = nil }
+        }
         guard writer.startWriting() else { throw ExportError.failed(writer.error?.localizedDescription ?? "The video could not be started.") }
         writer.startSession(atSourceTime: .zero)
         do {
             for (i, f) in frames.enumerated() {
+                // Keep sound about a second ahead; the writer stalls if either side falls behind.
+                try sound?.write(until: Double(i) / Double(document.fps) + 1)
                 while !input.isReadyForMoreMediaData {
                     guard writer.status == .writing else { break }
+                    try sound?.write(until: Double(i) / Double(document.fps) + 3)
                     try await Task.sleep(for: .milliseconds(5))
                 }
                 guard writer.status == .writing, let pool = adaptor.pixelBufferPool else {
@@ -188,11 +203,17 @@ struct Exporter {
                 }
                 try await pause(i, frames.count, progress)
             }
+            input.markAsFinished()
+            while let s = sound, !s.isDone {
+                try sound?.write(until: .greatestFiniteMagnitude / Sound.rate / 2)
+                guard writer.status == .writing else { throw ExportError.failed(writer.error?.localizedDescription ?? "The video encoder stopped.") }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            sound?.input.markAsFinished()
         } catch {
             writer.cancelWriting()
             throw error
         }
-        input.markAsFinished()
         // Gives the last drawing its full time on screen.
         writer.endSession(atSourceTime: CMTime(value: CMTimeValue(frames.count), timescale: CMTimeScale(document.fps)))
         await writer.finishWriting()

@@ -18,6 +18,9 @@ struct FilmSettingsView: View {
                     ColorPicker("Background color", selection: Binding { Color(model.document.background) } set: { c in model.editLive { $0.background = RGBA(c) } }, supportsOpacity: false)
                         .disabled(model.document.transparentBackground)
                 }
+                if model.hasSound {
+                    Toggle("Film lasts as long as its sound", isOn: Binding { model.document.ignoresAudioLength != true } set: { v in model.edit("Film Length") { $0.ignoresAudioLength = v ? nil : true } })
+                }
                 LabeledContent("Canvas", value: "\(model.document.width) × \(model.document.height) px")
                 LabeledContent("Length", value: String(format: "%d frames, %.1f seconds", model.document.frameCount, Double(model.document.frameCount) / Double(model.document.fps)))
             }
@@ -43,7 +46,7 @@ struct ExportView: View {
     @State private var result: URL?
     @State private var problem: String?
 
-    private var exporter: Exporter { Exporter(renderer: model.renderer, document: model.document, currentFrame: model.currentFrame, options: options) }
+    private var exporter: Exporter { Exporter(renderer: model.renderer, document: model.document, currentFrame: model.currentFrame, options: options, sounds: model.sounds) }
 
     /// Keeps the long side within 4K.
     private var scales: [Double] {
@@ -61,6 +64,7 @@ struct ExportView: View {
                         }
                     }
                     }
+                    if options.format.hasSound && model.hasSound { Toggle("Include sound", isOn: $options.includesSound) }
                     if options.format.allowsTransparency { Toggle("Transparent background", isOn: $options.transparent) }
                     if !options.format.isOneFrame && options.format != .sequence {
                         Stepper("Play through \(options.repeats)×", value: $options.repeats, in: 1...20)
@@ -93,6 +97,7 @@ struct ExportView: View {
         .onChange(of: options.scale) { result = nil }
         .onChange(of: options.transparent) { result = nil }
         .onChange(of: options.repeats) { result = nil }
+        .onChange(of: options.includesSound) { result = nil }
         .onAppear { options.transparent = model.document.transparentBackground }
         .onDisappear {
             task?.cancel()

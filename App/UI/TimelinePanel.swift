@@ -142,7 +142,7 @@ struct TimelineTracks: View {
             // Room past the end to drop drawings and scrub.
             let frames = model.document.frameCount + 48
             let width = max(space.size.width, Self.names + CGFloat(frames) * cell)
-            let height = max(space.size.height, Self.ruler + layers.reduce(0) { $0 + Self.height($1) } + (model.document.camera == nil ? 0 : Self.row))
+            let height = max(space.size.height, Self.ruler + layers.reduce(0) { $0 + Self.height($1) } + (model.document.camera == nil ? 0 : Self.row) + CGFloat(model.document.audioTracks.count) * Self.row)
             let first = max(0, Int(offset.x / cell) - 2)
             let visible = first...(first + Int(space.size.width / cell) + 4)
 
@@ -155,6 +155,7 @@ struct TimelineTracks: View {
                                 KeyRow(model: model, target: .camera, motion: camera.motion, cell: cell, width: width - Self.names, height: Self.row)
                             }
                             ForEach(layers) { TrackRow(model: model, layer: $0, cell: cell, visible: visible, width: width - Self.names) }
+                            ForEach(model.document.audioTracks) { SoundRow(model: model, track: $0, cell: cell, visible: visible, width: width - Self.names) }
                         }
                         .padding(.leading, Self.names).padding(.top, Self.ruler)
                         Playhead(model: model, cell: cell, height: height - Self.ruler)
@@ -164,6 +165,7 @@ struct TimelineTracks: View {
                         VStack(spacing: 0) {
                             if model.document.camera != nil { cameraName }
                             ForEach(layers) { name($0) }
+                            ForEach(model.document.audioTracks) { soundName($0) }
                         }
                             .frame(width: Self.names)
                             .background(Theme.bar)
@@ -183,6 +185,22 @@ struct TimelineTracks: View {
             }
         }
         .clipped()
+    }
+
+    private func soundName(_ track: AudioTrack) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: "waveform").font(.footnote).foregroundStyle(Theme.dim).frame(width: 18)
+            Text(track.name).font(.footnote).lineLimit(1)
+            Spacer(minLength: 0)
+            IconButton(title: track.isMuted ? "Unmute \(track.name)" : "Mute \(track.name)", symbol: track.isMuted ? "speaker.slash" : "speaker.wave.2", size: 30) {
+                model.editAudio("Mute Track") { tracks in for i in tracks.indices where tracks[i].id == track.id { tracks[i].isMuted.toggle() } }
+            }
+        }
+        .padding(.leading, 10).padding(.trailing, 4)
+        .frame(width: Self.names, height: Self.row)
+        .overlay(alignment: .bottom) { Theme.line.frame(height: 1) }
+        .contentShape(Rectangle())
+        .onTapGesture { model.selectedClipID = track.clips.first?.id }
     }
 
     private var cameraName: some View {
@@ -288,7 +306,7 @@ private struct Ruler: View {
         .contentShape(Rectangle())
         .highPriorityGesture(DragGesture(minimumDistance: 0).onChanged {
             model.stop()
-            model.go(to: Int(($0.location.x / cell).rounded(.down)))
+            model.scrub(to: Int(($0.location.x / cell).rounded(.down)))
         })
         .accessibilityElement()
         .accessibilityLabel("Playhead, frame \(model.currentFrame + 1)")
@@ -433,6 +451,12 @@ private struct ExposureBlock: View {
             }
             .clipShape(shape)
             .overlay(shape.strokeBorder(isActive ? Theme.accent : Theme.labels[min(layer.label, Theme.labels.count - 1)], lineWidth: isActive ? 2.5 : 1.5))
+            .overlay(alignment: .bottomLeading) {
+                if let m = layer.mouth(of: exposure), cell * Double(length) > 13 {
+                    Text(m.letter).font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+                        .frame(minWidth: 13, minHeight: 13).background(Theme.raised, in: RoundedRectangle(cornerRadius: 3)).padding(2)
+                }
+            }
             .overlay(alignment: .bottomTrailing) {
                 if exposure.morph != nil && cell * Double(length) > 24 {
                     Image(systemName: "arrow.right").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.onAccent)
@@ -467,7 +491,7 @@ private struct ExposureBlock: View {
                     if frames != 0 { model.moveExposure(exposure.id, in: layer.id, toFrame: target) }
                 })
             .accessibilityElement()
-            .accessibilityLabel("Drawing at frame \(exposure.start + 1), held for \(exposure.length)")
+            .accessibilityLabel((layer.mouth(of: exposure).map { "\($0.title) mouth" } ?? "Drawing") + " at frame \(exposure.start + 1), held for \(exposure.length)")
             .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
     }
 

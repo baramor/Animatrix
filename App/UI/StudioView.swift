@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum PanelKind: String, CaseIterable, Codable, Identifiable {
-    case color, brush, layers, shape, motion, onion, guides
+    case color, brush, layers, shape, motion, sound, onion, guides
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -10,6 +10,7 @@ enum PanelKind: String, CaseIterable, Codable, Identifiable {
         case .layers: return "Layers"
         case .motion: return "Motion"
         case .shape: return "Shape"
+        case .sound: return "Sound"
         case .onion: return "Onion Skin"
         case .guides: return "Guides and Input"
         }
@@ -21,6 +22,7 @@ enum PanelKind: String, CaseIterable, Codable, Identifiable {
         case .layers: return "square.3.layers.3d"
         case .motion: return "point.topleft.down.to.point.bottomright.curvepath"
         case .shape: return "square.on.circle"
+        case .sound: return "waveform"
         case .onion: return "circle.dotted.circle"
         case .guides: return "grid"
         }
@@ -81,8 +83,10 @@ struct StudioView: View {
         .sheet(isPresented: $showsFilm) { FilmSettingsView(model: model) }
         .onChange(of: phase) { _, new in
             guard new != .active else { return }
+            model.finishRecording()
             model.stop()
             model.finishSelection()
+            model.finishPen()
             model.saveNow()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in model.renderer.trimCache() }
@@ -113,6 +117,7 @@ struct StudioView: View {
         case .layers: LayersPanel(model: model)
         case .motion: MotionPanel(model: model)
         case .shape: ShapePanel(model: model)
+        case .sound: SoundPanel(model: model)
         case .onion: OnionPanel(model: model)
         case .guides: GuidesPanel(model: model)
         }
@@ -161,10 +166,15 @@ struct StudioView: View {
     private var topBar: some View {
         HStack(spacing: 4) {
             IconButton(title: "Projects", symbol: "chevron.left") {
+                model.finishRecording()
                 model.stop()
                 model.finishSelection()
+                model.finishPen()
                 model.saveNow()
-                if model.saveState == .saved { close() }
+                if model.saveState == .saved {
+                    model.soundPlayer.shutDown()
+                    close()
+                }
             }
             Button { showsFilm = true } label: {
                 VStack(alignment: .leading, spacing: 1) {
@@ -189,9 +199,23 @@ struct StudioView: View {
             .keyboardShortcut("0")
             .accessibilityLabel("Fit canvas to screen")
             divider
-            ForEach(PanelKind.allCases) { kind in
-                IconButton(title: kind.title, symbol: kind.symbol, isOn: workspace.isOpen(kind)) { workspace.toggle(kind) }
+            // Narrow windows get the same panels in a menu.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) {
+                    ForEach(PanelKind.allCases) { kind in
+                        IconButton(title: kind.title, symbol: kind.symbol, isOn: workspace.isOpen(kind)) { workspace.toggle(kind) }
+                    }
+                }
+                Menu {
+                    ForEach(PanelKind.allCases) { kind in
+                        Toggle(isOn: Binding { workspace.isOpen(kind) } set: { _ in workspace.toggle(kind) }) { Label(kind.title, systemImage: kind.symbol) }
+                    }
+                } label: {
+                    Image(systemName: "sidebar.right").font(.system(size: 17, weight: .medium)).foregroundStyle(Theme.text).frame(width: 40, height: 40).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Panels")
             }
+            .layoutPriority(-1)
             divider
             IconButton(title: "Full screen", symbol: "arrow.up.left.and.arrow.down.right") { workspace.isFullScreen = true }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
@@ -228,7 +252,7 @@ struct FloatingPanel<Content: View>: View {
     @GestureState private var drag = CGSize.zero
 
     private let width: CGFloat = 288
-    private var saved: CGSize { workspace.saved.offsets[kind.rawValue] ?? CGSize(width: kind == .layers || kind == .motion || kind == .shape ? 0 : -300, height: 0) }
+    private var saved: CGSize { workspace.saved.offsets[kind.rawValue] ?? CGSize(width: kind == .layers || kind == .motion || kind == .shape || kind == .sound ? 0 : -300, height: 0) }
 
     private func clamp(_ o: CGSize) -> CGSize {
         CGSize(width: min(0, max(-(space.width - width - 24), o.width)), height: max(0, min(space.height - 80, o.height)))

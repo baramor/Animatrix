@@ -296,6 +296,87 @@ final class VectorTests: XCTestCase {
     }
 }
 
+final class AudioTests: XCTestCase {
+    /// A buzzing voice through three resonances, like a held vowel.
+    func vowel(_ f: [Double], seconds: Double) -> [Int16] {
+        let n = Int(seconds * Sound.rate), period = Int(Sound.rate / 125)
+        var x = (0..<n).map { $0 % period == 0 ? 1.0 : 0.0 }
+        for (hz, width) in zip(f, [80.0, 100, 140]) {
+            let r = exp(-.pi * width / Sound.rate), b = 2 * r * cos(2 * .pi * hz / Sound.rate), c = -r * r
+            var p = 0.0, q = 0.0
+            for i in 0..<n { let y = x[i] + b * p + c * q; q = p; p = y; x[i] = y }
+        }
+        let top = x.map(abs).max()!
+        return x.map { Int16($0 / top * 16000) }
+    }
+    func silence(_ s: Double) -> [Int16] { [Int16](repeating: 0, count: Int(s * Sound.rate)) }
+    func clip(_ s: Sound, start: Int = 0) -> AudioClip { AudioClip(name: "c", file: "a", start: start, duration: s.duration, fileDuration: s.duration) }
+
+    func testMixPlacesFadesAndMutes() {
+        let s = Sound(left: [Int16](repeating: 16384, count: 44100))
+        XCTAssertEqual(s.peaks.count, 100); XCTAssertEqual(s.peaks[50], 0.5)
+        var c = clip(s, start: 12); c.fadeIn = 0.5; c.volume = 0.5
+        var t = AudioTrack(name: "t", clips: [c])
+        var m = AudioMixer.mix([t], sounds: ["a": s], fps: 24, from: 0, duration: 2)
+        XCTAssertEqual(m.left.count, 88200); XCTAssertEqual(m.left[22000], 0)
+        XCTAssertEqual(m.left[22050 + 11025], 0.125, accuracy: 0.001); XCTAssertEqual(m.right[22050 + 33000], 0.25, accuracy: 0.001)
+        XCTAssertEqual(m.left[22050 + 44100], 0)
+        m = AudioMixer.mix([t], sounds: ["a": s], fps: 24, from: 1, duration: 0.25)
+        XCTAssertEqual(m.left[0], 0.25, accuracy: 0.001)
+        t.isMuted = true
+        XCTAssertEqual(AudioMixer.mix([t], sounds: ["a": s], fps: 24, from: 0, duration: 2).left.max(), 0)
+        t.isMuted = false; t.clips = (0..<6).map { _ in clip(s) }
+        XCTAssertLessThanOrEqual(AudioMixer.mix([t], sounds: ["a": s], fps: 24, from: 0, duration: 1).left.max()!, 1)
+    }
+    func testTrimAndSplit() {
+        var c = AudioClip(name: "c", file: "a", start: 24, duration: 4, fileDuration: 4)
+        c.trimStart(to: 36, fps: 24)
+        XCTAssertEqual(c.offset, 0.5); XCTAssertEqual(c.duration, 3.5); XCTAssertEqual(c.end(24), 120)
+        c.trimStart(to: 0, fps: 24); XCTAssertEqual(c.start, 24); XCTAssertEqual(c.offset, 0)
+        c.trimEnd(to: 999, fps: 24); XCTAssertEqual(c.duration, 4)
+        let tail = c.split(at: 48, fps: 24)!
+        XCTAssertEqual(c.duration, 1); XCTAssertEqual(tail.offset, 1); XCTAssertEqual(tail.duration, 3); XCTAssertEqual(tail.end(24), 120)
+        XCTAssertNil(c.split(at: 24, fps: 24)); XCTAssertNil(c.split(at: 60, fps: 24))
+        c.trimEnd(to: 0, fps: 24); XCTAssertGreaterThan(c.duration, 0)
+    }
+    func testVowelsAreToldApart() {
+        for (name, f, want) in [("ah", [750.0, 1200, 2500], Mouth.a), ("ee", [300, 2250, 3000], .e), ("oh", [470, 850, 2450], .o), ("oo", [320, 850, 2300], .u)] {
+            let s = Sound(left: vowel(f, seconds: 0.5))
+            let marks = LipSync.suggest(s, clip: clip(s, start: 10), fps: 24)
+            XCTAssertEqual(marks.first?.frame, 10)
+            let main = zip(marks, marks.dropFirst().map(\.frame) + [22]).max { $0.1 - $0.0.frame < $1.1 - $1.0.frame }!.0.mouth
+            XCTAssertEqual(main, want, "\(name): \(marks)")
+        }
+    }
+    func testPausesAndWords() {
+        let ah = vowel([750, 1200, 2500], seconds: 0.4)
+        let s = Sound(left: ah + silence(0.08) + ah + silence(0.6) + ah)
+        let marks = LipSync.suggest(s, clip: clip(s), fps: 24)
+        XCTAssertTrue(marks.contains { $0.mouth == .m }, "\(marks)"); XCTAssertTrue(marks.contains { $0.mouth == .rest }, "\(marks)")
+        let said = LipSync.suggest(s, clip: clip(s), fps: 24, words: "Mama, food!")
+        XCTAssertEqual(said.first?.mouth, .m); XCTAssertTrue(said.contains { $0.mouth == .u || $0.mouth == .f }, "\(said)")
+        XCTAssertEqual(LipSync.sounds(in: "Bee").map(\.mouth), [.m, .e]); XCTAssertEqual(LipSync.sounds(in: "phone").map(\.mouth), [.f, .o, .l])
+        let quiet = Sound(left: silence(1))
+        XCTAssertEqual(LipSync.suggest(quiet, clip: clip(quiet), fps: 24), [MouthMark(frame: 0, mouth: .rest)])
+    }
+    func testMouthLayerEditing() {
+        var l = AnimLayer(name: "mouth")
+        l.mouths = Dictionary(uniqueKeysWithValues: Mouth.allCases.map { ($0.rawValue, UUID()) })
+        l.setMouths([MouthMark(frame: 5, mouth: .a), MouthMark(frame: 8, mouth: .m), MouthMark(frame: 9, mouth: .e)], from: 5, to: 15)
+        XCTAssertEqual(l.exposures.map(\.length), [3, 1, 6])
+        l.setMouth(.o, at: 11, defaultLength: 2)
+        XCTAssertEqual(l.exposures.map { l.mouth(of: $0)! }, [.a, .m, .e, .o]); XCTAssertEqual(l.exposures.last!.end, 15)
+        l.setMouth(.e, at: 11, defaultLength: 2)
+        XCTAssertEqual(l.exposures.count, 3); XCTAssertEqual(l.exposures.last!.length, 6)
+        l.setMouth(.rest, at: 20, defaultLength: 2); XCTAssertEqual(l.exposures.last!.end, 22)
+        l.clear(from: 6, to: 7); XCTAssertEqual(l.exposures.prefix(2).map(\.length), [1, 1])
+        var doc = AnimDocument.new(name: "x", width: 9, height: 9, fps: 24); doc.layers.append(l)
+        XCTAssertTrue(doc.drawingIDs.isSuperset(of: l.mouths!.values))
+        doc.audio = [AudioTrack(name: "a", clips: [AudioClip(name: "c", file: "f", start: 24, duration: 2, fileDuration: 2)])]
+        XCTAssertEqual(doc.frameCount, 72); doc.ignoresAudioLength = true; XCTAssertEqual(doc.frameCount, 22)
+    }
+}
+
 final class StorageTests: XCTestCase {
     var root: URL!
     override func setUp() { root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString) }
