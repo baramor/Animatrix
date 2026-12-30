@@ -66,9 +66,16 @@ jobs:
       - name: Self-test on the real renderer
         run: |
           xcrun simctl terminate "$IPAD" com.baramor.animatrix || true
-          (xcrun simctl launch --console-pty "$IPAD" com.baramor.animatrix -selftest > selftest.txt 2>&1) &
-          test=$!
-          for i in $(seq 90); do sleep 5; grep -q 'SELFTEST done' selftest.txt && break; kill -0 $test 2>/dev/null || break; done
+          # Several rounds, because timing problems don't show every time.
+          for round in 1 2 3 4 5 6; do
+            xcrun simctl terminate "$IPAD" com.baramor.animatrix 2>/dev/null || true
+            (xcrun simctl launch --console-pty "$IPAD" com.baramor.animatrix -selftest > selftest.txt 2>&1) &
+            test=$!
+            for i in $(seq 90); do sleep 3; grep -q 'SELFTEST done' selftest.txt && break; kill -0 $test 2>/dev/null || break; done
+            echo "ROUND $round $(grep -o 'SELFTEST done.*' selftest.txt || echo 'QUIT EARLY')"
+            grep '^Sound:' selftest.txt || true
+            grep -q 'SELFTEST done, 0 failed' selftest.txt || break
+          done
           cat selftest.txt
           # If the app quit early, show where.
           grep -q 'SELFTEST done' selftest.txt || { sleep 20; for f in ~/Library/Logs/DiagnosticReports/Animatrix*.ips; do echo "CRASH $f"; python3 -c "
