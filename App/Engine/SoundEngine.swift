@@ -202,6 +202,7 @@ struct SoundTrackWriter {
     private let samples: [Int16]
     private let format: CMAudioFormatDescription
     private var next = 0
+    private var isClosed = false
 
     static let settings: [String: Any] = [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: Sound.rate, AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 192_000]
 
@@ -227,7 +228,9 @@ struct SoundTrackWriter {
 
     /// Appends sound up to a moment in seconds, as long as the writer wants more.
     mutating func write(until seconds: Double) throws {
-        let end = min(samples.count / 2, Int(seconds * Sound.rate))
+        // Limit in seconds first: a huge time would overflow as a sample count.
+        let total = samples.count / 2
+        let end = Int(min(Double(total), max(0, seconds) * Sound.rate))
         while next < end && input.isReadyForMoreMediaData {
             let n = min(8192, end - next), bytes = n * 4
             var block: CMBlockBuffer?
@@ -243,6 +246,11 @@ struct SoundTrackWriter {
                                                                  packetDescriptions: nil, sampleBufferOut: &made)
             guard let made, input.append(made) else { throw ExportError.failed("The sound could not be added to the video.") }
             next += n
+        }
+        // Say so as soon as the sound ends, or the writer holds the picture back waiting for more.
+        if isDone && !isClosed {
+            isClosed = true
+            input.markAsFinished()
         }
     }
 }

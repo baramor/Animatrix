@@ -268,6 +268,17 @@ enum SelfTest {
                 } catch { check("export \(format.rawValue)", false, error.localizedDescription) }
             }
 
+            // Exports that finish picture or sound first, over and over, to catch timing problems.
+            var sizes = 0
+            for n in 0..<6 {
+                var film = m.document
+                film.playbackRange = FrameRange(first: n, last: n + 1 + n * 3)
+                let options = ExportOptions(format: n % 2 == 0 ? .mov : .mp4, scale: 0.25, repeats: 1 + n % 3)
+                let url = try await Exporter(renderer: r, document: film, currentFrame: 0, options: options, sounds: m.sounds).run { _ in }
+                if try await AVURLAsset(url: url).loadTracks(withMediaType: .audio).count == 1 { sizes += 1 }
+            }
+            check("repeated short exports", sizes == 6, "\(sizes) of 6")
+
             // Playback keeps to the clock.
             m.go(to: 0)
             m.togglePlayback()

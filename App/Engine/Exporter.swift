@@ -205,11 +205,10 @@ struct Exporter {
             }
             input.markAsFinished()
             while let s = sound, !s.isDone {
-                try sound?.write(until: .greatestFiniteMagnitude / Sound.rate / 2)
+                try sound?.write(until: .infinity)
                 guard writer.status == .writing else { throw ExportError.failed(writer.error?.localizedDescription ?? "The video encoder stopped.") }
                 try await Task.sleep(for: .milliseconds(5))
             }
-            sound?.input.markAsFinished()
         } catch {
             writer.cancelWriting()
             throw error
