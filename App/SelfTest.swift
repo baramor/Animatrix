@@ -34,11 +34,22 @@ enum SelfTest {
         return url
     }
 
+    /// The console can lose the last lines when an app quits, so results also go to a file.
+    private static let record = URL(fileURLWithPath: "/tmp/animatrix-selftest.txt")
+    private static func report(_ line: String) {
+        print(line)
+        guard let f = try? FileHandle(forWritingTo: record) else { return }
+        f.seekToEndOfFile()
+        f.write(Data((line + "\n").utf8))
+        try? f.close()
+    }
+
     static func run() async {
+        try? Data().write(to: record)
         var failures = 0
         func check(_ name: String, _ passed: Bool, _ detail: String = "") {
             if !passed { failures += 1 }
-            print("SELFTEST \(passed ? "pass" : "FAIL") \(name) \(detail)")
+            report("SELFTEST \(passed ? "pass" : "FAIL") \(name) \(detail)")
         }
         do {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent("selftest-\(UUID().uuidString)")
@@ -298,7 +309,7 @@ enum SelfTest {
             m.soundPlayer.shutDown()
             try? FileManager.default.removeItem(at: root)
         } catch { check("setup", false, error.localizedDescription) }
-        print("SELFTEST done, \(failures) failed")
+        report("SELFTEST done, \(failures) failed")
     }
 }
 #endif
