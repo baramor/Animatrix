@@ -328,7 +328,7 @@ struct VerticalSlider: View {
             .frame(width: 44)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { isDragging = true; set(1 - $0.location.y / height) }
+                .onChanged { isDragging = true; set(1 - Double($0.location.y / height)) }
                 .onEnded { _ in isDragging = false })
             Text(format(value)).font(.caption2).monospacedDigit().foregroundStyle(isDragging ? Theme.text : Theme.dim)
         }

@@ -347,7 +347,7 @@ private struct ExposureBlock: View {
                 .onChanged { value in
                     guard !layer.isLocked, case .second(true, let drag) = value else { return }
                     isLifted = true
-                    shift = drag?.translation.width ?? 0
+                    shift = drag.map { Double($0.translation.width) } ?? 0
                 }
                 .onEnded { _ in
                     let frames = Int((shift / cell).rounded())

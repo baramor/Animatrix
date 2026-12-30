@@ -444,7 +444,7 @@ final class Renderer {
             }
             commands.makeRenderCommandEncoder(descriptor: pass)?.endEncoding()
 
-            func blend(_ source: MTLTexture, clip: MTLTexture?, _ uniforms: LayerUniforms) {
+            @MainActor func blend(_ source: MTLTexture, clip: MTLTexture?, _ uniforms: LayerUniforms) {
                 var u = uniforms
                 compute(commands, compositePipeline, [target, source, clip ?? source, spare]) {
                     $0.setBytes(&u, length: MemoryLayout<LayerUniforms>.stride, index: 0)
