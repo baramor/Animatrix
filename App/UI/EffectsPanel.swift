@@ -197,8 +197,11 @@ private struct EffectCard: View {
             .contentShape(Rectangle())
             .highPriorityGesture(DragGesture(minimumDistance: 0)
                 .onChanged { d in
-                    let i = min(4, max(0, Int((d.startLocation.x / g.size.width * 4).rounded())))
-                    let v = min(max(1 - Double(d.location.y / g.size.height), 0), 1), id = "\(channel)\(i)"
+                    let across: CGFloat = d.startLocation.x / g.size.width * 4
+                    let up: CGFloat = 1 - d.location.y / g.size.height
+                    let i = min(4, max(0, Int(across.rounded())))
+                    let v: Double = min(max(Double(up), 0), 1)
+                    let id = "\(channel)\(i)"
                     model.editEffect(effect.id, "Curves", live: true) { $0.set(at: model.currentFrame) { values, _ in values[id] = v } }
                 }
                 .onEnded { _ in model.endLiveEdit("Curves") })
