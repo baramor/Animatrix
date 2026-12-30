@@ -42,24 +42,53 @@ jobs:
           path: Animatrix.ipa
           if-no-files-found: error
 
-      - name: Screenshot in the iPad simulator
-        continue-on-error: true
+  simulator:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build for the simulator
         run: |
+          curl -fsSL -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d /tmp
+          /tmp/xcodegen/bin/xcodegen generate
           xcodebuild build -project Animatrix.xcodeproj -scheme Animatrix -configuration Debug \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath simbuild CODE_SIGNING_ALLOWED=NO -quiet
           id=$(xcrun simctl list devices available | grep 'iPad Pro' | head -1 | grep -oE '[0-9A-F-]{36}')
+          echo "IPAD=$id" >> "$GITHUB_ENV"
           xcrun simctl boot "$id" && xcrun simctl bootstatus "$id"
           xcrun simctl install "$id" simbuild/Build/Products/Debug-iphonesimulator/Animatrix.app
+
+      - name: Screenshots
+        run: |
+          app=com.baramor.animatrix
           mkdir shots
-          xcrun simctl launch "$id" com.baramor.animatrix
-          sleep 15 && xcrun simctl io "$id" screenshot shots/gallery.png
-          xcrun simctl terminate "$id" com.baramor.animatrix
-          xcrun simctl launch "$id" com.baramor.animatrix -demo
-          sleep 30 && xcrun simctl io "$id" screenshot shots/studio.png
+          shot() {
+            xcrun simctl terminate "$IPAD" $app 2>/dev/null || true
+            name=$1; shift
+            xcrun simctl launch "$IPAD" $app "$@"
+            sleep 40
+            xcrun simctl io "$IPAD" screenshot "shots/$name.png"
+            # The log copy lets the result be checked without downloading it.
+            sips -Z 1300 -s format jpeg -s formatOptions 60 "shots/$name.png" --out "shots/$name.jpg" >/dev/null
+            echo "SHOT-BEGIN $name"; base64 -i "shots/$name.jpg" | fold -w 4000; echo "SHOT-END $name"
+          }
+          shot studio -demo
+          shot landscape -demo -landscape
+          shot gallery
+
+      - name: Self-test on the real renderer
+        run: |
+          xcrun simctl terminate "$IPAD" com.baramor.animatrix || true
+          (xcrun simctl launch --console-pty "$IPAD" com.baramor.animatrix -selftest > selftest.txt 2>&1) &
+          for i in $(seq 60); do sleep 5; grep -q 'SELFTEST done' selftest.txt && break; done
+          cat selftest.txt
+          grep -q 'SELFTEST done, 0 failed' selftest.txt
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: screenshots
-          path: shots
+          path: shots/*.png
           if-no-files-found: ignore

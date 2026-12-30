@@ -1,0 +1,148 @@
+#if DEBUG
+import AVFoundation
+import ImageIO
+import UIKit
+
+/// Drives the real renderer, model, storage and exporter. Run with the
+/// `-selftest` launch argument; results are printed to the console.
+@MainActor
+enum SelfTest {
+    static func run() async {
+        var failures = 0
+        func check(_ name: String, _ passed: Bool, _ detail: String = "") {
+            if !passed { failures += 1 }
+            print("SELFTEST \(passed ? "pass" : "FAIL") \(name) \(detail)")
+        }
+        do {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("selftest-\(UUID().uuidString)")
+            let store = ProjectStore(root: root)
+            let film = AnimDocument.new(name: "Test / film", width: 600, height: 400, fps: 12)
+            try store.save(film, changed: [:], codecTag: 1)
+            let m = try StudioModel(loaded: store.load(film.id, codecTag: 1), store: store)
+            let r = m.renderer
+            func px(_ x: Int, _ y: Int, background: Bool = true) -> [UInt8] {
+                Array(r.pixels(m.document, frame: m.currentFrame, background: background)[((y * 600 + x) * 4)..<((y * 600 + x) * 4 + 4)])
+            }
+            func near(_ a: [UInt8], _ b: [Int], _ slack: Int = 3) -> Bool { zip(a, b).allSatisfy { abs(Int($0) - $1) <= slack } }
+            func shape(_ kind: ShapeKind, _ a: CGPoint, _ b: CGPoint) {
+                m.paint("Shape") { id in
+                    r.beginStroke()
+                    r.add(kind.stamps(from: a, to: b, even: false, brush: m.brush), brush: m.brush)
+                    return r.commitStroke(to: id, paint: m.currentPaint)
+                }
+            }
+
+            m.brushID = Brush.presets[2].id
+            m.color = RGBA(r: 0, g: 0, b: 1)
+            let blank = r.pixels(m.document, frame: 0)
+            check("blank canvas is white", near(px(300, 200), [255, 255, 255, 255]))
+            shape(.rectangle, CGPoint(x: 100, y: 100), CGPoint(x: 300, y: 300))
+            check("stroke paints", near(px(100, 200), [0, 0, 255, 255]), "\(px(100, 200))")
+            check("stroke stays on its line", near(px(200, 200), [255, 255, 255, 255]))
+            let outlined = r.pixels(m.document, frame: 0)
+            m.undo()
+            check("undo restores every pixel", r.pixels(m.document, frame: 0) == blank)
+            m.redo()
+            check("redo restores every pixel", r.pixels(m.document, frame: 0) == outlined)
+            m.color = RGBA(r: 1, g: 0, b: 0)
+            m.fill(at: CGPoint(x: 200, y: 200))
+            check("fill stays inside the outline", near(px(200, 200), [255, 0, 0, 255]) && near(px(50, 50), [255, 255, 255, 255]))
+
+            // Multiply and clipping, on a layer above.
+            m.addLayer()
+            let top = m.activeLayerID
+            m.color = RGBA(r: 0, g: 1, b: 0)
+            m.fillUsesAllLayers = false
+            m.fill(at: CGPoint(x: 10, y: 10))
+            check("new layer covers", near(px(200, 200), [0, 255, 0, 255]))
+            m.editLayer(top, "Clip") { $0.isClipped = true }
+            check("clipping hides paint outside the base", near(px(50, 50), [255, 255, 255, 255]) && near(px(200, 200), [0, 255, 0, 255]))
+            m.editLayer(top, "Blend") { $0.blend = .multiply }
+            check("multiply", near(px(200, 200), [0, 0, 0, 255]), "\(px(200, 200))")
+            m.setOpacity(0.5, of: top)
+            m.endLiveEdit("Opacity")
+            check("half-opacity multiply", near(px(200, 200), [128, 0, 0, 255]), "\(px(200, 200))")
+            m.deleteLayer(top)
+
+            // Alpha lock and eraser.
+            let base = m.activeLayerID
+            m.editLayer(base, "Alpha") { $0.alphaLock = true }
+            m.color = RGBA(r: 1, g: 1, b: 0)
+            shape(.line, CGPoint(x: 20, y: 200), CGPoint(x: 280, y: 200))
+            check("alpha lock", near(px(200, 200), [255, 255, 0, 255]) && near(px(50, 200), [255, 255, 255, 255]))
+            m.editLayer(base, "Alpha") { $0.alphaLock = false }
+            m.tool = .eraser
+            shape(.line, CGPoint(x: 150, y: 150), CGPoint(x: 250, y: 150))
+            check("eraser clears to transparent", px(200, 150, background: false)[3] == 0)
+            m.tool = .brush
+
+            // Lasso transform.
+            let before = r.pixels(m.document, frame: 0)
+            m.tool = .lasso
+            m.selectAll()
+            m.transformSelection { $0 = $0.concatenating(CGAffineTransform(translationX: 200, y: 0)) }
+            m.finishSelection()
+            check("transform moves paint", near(px(400, 250), [255, 0, 0, 255]) && near(px(200, 250), [255, 255, 255, 255]))
+            m.undo()
+            check("transform undoes", r.pixels(m.document, frame: 0) == before)
+            m.tool = .brush
+
+            // Onion skin shows on the working view but never in finished frames.
+            m.addDrawing()
+            let clean = r.pixels(m.document, frame: m.currentFrame)
+            check("new drawing is blank", clean == blank)
+            var onion = OnionSettings()
+            onion.isOn = true
+            let skin = r.composite(m.document, frame: m.currentFrame, activeLayer: m.activeLayerID, onion: onion, wait: true)
+            var one = [UInt8](repeating: 0, count: 4)
+            skin.getBytes(&one, bytesPerRow: 2400, from: .init(origin: .init(x: 200, y: 250, z: 0), size: .init(width: 1, height: 1, depth: 1)), mipmapLevel: 0)
+            check("onion skin tints the previous drawing", one[0] > one[1] && one[1] < 250, "\(one)")
+            m.color = RGBA(r: 0.5, g: 0, b: 0.5)
+            shape(.ellipse, CGPoint(x: 200, y: 100), CGPoint(x: 400, y: 300))
+            m.addDrawing()
+            m.undo()
+            m.duplicateDrawing()
+
+            // Save and reopen.
+            let frames = (0..<m.document.frameCount).map { r.pixels(m.document, frame: $0) }
+            m.saveNow()
+            check("saves", m.saveState == .saved)
+            let again = try StudioModel(loaded: store.load(film.id, codecTag: 1), store: store)
+            check("reopened film matches", (0..<again.document.frameCount).map { again.renderer.pixels(again.document, frame: $0) } == frames, "\(frames.count) frames")
+
+            // Exports.
+            for format in ExportOptions.Format.allCases {
+                do {
+                    let options = ExportOptions(format: format, scale: 0.5, transparent: format.allowsTransparency, repeats: 2)
+                    let url = try await Exporter(renderer: r, document: m.document, currentFrame: 0, options: options).run { _ in }
+                    let expected = m.document.frameCount * 2
+                    switch format {
+                    case .mp4, .mov:
+                        let asset = AVURLAsset(url: url)
+                        let seconds = try await asset.load(.duration).seconds
+                        let size = try await asset.loadTracks(withMediaType: .video)[0].load(.naturalSize)
+                        check("export \(format.rawValue)", abs(seconds - Double(expected) / 12) < 0.02 && size == CGSize(width: 300, height: 200), "\(seconds) s, \(size)")
+                    case .gif, .apng, .still:
+                        let source = CGImageSourceCreateWithURL(url as CFURL, nil)
+                        let count = source.map { CGImageSourceGetCount($0) } ?? 0
+                        let image = source.flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+                        check("export \(format.rawValue)", count == (format == .still ? 1 : expected) && image?.width == 300, "\(count) frames, \(url.lastPathComponent)")
+                    case .sequence:
+                        let count = try FileManager.default.contentsOfDirectory(atPath: url.path).count
+                        check("export sequence", count == m.document.frameCount * 2, "\(count) files")
+                    }
+                } catch { check("export \(format.rawValue)", false, error.localizedDescription) }
+            }
+
+            // Playback keeps to the clock.
+            m.togglePlayback()
+            try await Task.sleep(for: .milliseconds(100))
+            m.tick()
+            check("playback advances", m.isPlaying && m.currentFrame > 0 || m.document.frameCount == 1, "frame \(m.currentFrame)")
+            m.stop()
+            try? FileManager.default.removeItem(at: root)
+        } catch { check("setup", false, error.localizedDescription) }
+        print("SELFTEST done, \(failures) failed")
+    }
+}
+#endif

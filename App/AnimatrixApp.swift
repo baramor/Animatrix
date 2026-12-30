@@ -25,7 +25,18 @@ struct RootView: View {
             Button("OK") {}
         } message: { Text(problem ?? "") }
         #if DEBUG
-        .task { if studio == nil, ProcessInfo.processInfo.arguments.contains("-demo") { openDemo() } }
+        .task {
+            let flags = ProcessInfo.processInfo.arguments
+            if flags.contains("-selftest") { await SelfTest.run(); exit(0) }
+            if flags.contains("-landscape") {
+                let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene
+                scene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
+                var w = Workspace.Saved()
+                w.open = [.layers, .brush]
+                Settings.save(w, "workspace")
+            }
+            if studio == nil, flags.contains("-demo") { openDemo() }
+        }
         #endif
     }
 
