@@ -46,10 +46,13 @@ struct Exporter {
     let currentFrame: Int
     let options: ExportOptions
     var sounds: [String: Sound] = [:]
+    /// Set to export the whole film instead of one scene.
+    var reel: FilmReel?
 
     /// Video encoders need even dimensions.
     var outputSize: (w: Int, h: Int) {
-        var w = max(2, Int((Double(document.outputWidth) * options.scale).rounded())), h = max(2, Int((Double(document.outputHeight) * options.scale).rounded()))
+        let full = (w: reel?.width ?? document.outputWidth, h: reel?.height ?? document.outputHeight)
+        var w = max(2, Int((Double(full.w) * options.scale).rounded())), h = max(2, Int((Double(full.h) * options.scale).rounded()))
         if options.format == .mp4 || options.format == .mov { w -= w % 2; h -= h % 2 }
         return (w, h)
     }
@@ -57,7 +60,7 @@ struct Exporter {
     /// Returns the files to share: one file, or a folder for a sequence.
     func run(progress: @escaping (Double) -> Void) async throws -> URL {
         let range = document.activeRange
-        var frames = Array(range.first...range.last)
+        var frames = reel.map { Array(0..<$0.plan.total) } ?? Array(range.first...range.last)
         if options.format.isOneFrame { frames = [currentFrame] }
         else if options.repeats > 1 { frames = Array(repeating: frames, count: options.repeats).flatMap { $0 } }
 
@@ -74,7 +77,7 @@ struct Exporter {
             case .apng: return try await animated(frames, base.appendingPathExtension("png"), .png, progress)
             case .still:
                 let url = base.appendingPathExtension("png")
-                try writePNG(try image(frames[0]), url)
+                try writePNG(try await image(frames[0]), url)
                 return url
             case .svg:
                 let url = base.appendingPathExtension("svg")
@@ -83,7 +86,7 @@ struct Exporter {
             case .sequence:
                 try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
                 for (i, f) in frames.enumerated() {
-                    try writePNG(try image(f), base.appendingPathComponent(String(format: "frame_%04d.png", i + 1)))
+                    try writePNG(try await image(f), base.appendingPathComponent(String(format: "frame_%04d.png", i + 1)))
                     try await pause(i, frames.count, progress)
                 }
                 return base
@@ -102,10 +105,19 @@ struct Exporter {
 
     private var isTransparent: Bool { options.transparent && options.format.allowsTransparency }
 
-    private func image(_ frame: Int) throws -> CGImage {
+    private func fullImage(_ frame: Int) async throws -> CGImage {
+        if let reel {
+            try await reel.prepare(frame)
+            return try reel.image(frame, transparent: isTransparent)
+        }
         var doc = document
         doc.transparentBackground = isTransparent
         guard let full = renderer.image(doc, frame: frame) else { throw ExportError.failed("Frame \(frame + 1) could not be rendered.") }
+        return full
+    }
+
+    private func image(_ frame: Int) async throws -> CGImage {
+        let full = try await fullImage(frame)
         let (w, h) = outputSize
         if full.width == w && full.height == h { return full }
         guard let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: PixelImage.space,
@@ -136,7 +148,7 @@ struct Exporter {
             owed -= delay
             let time: [CFString: Any] = gif ? [kCGImagePropertyGIFUnclampedDelayTime: delay, kCGImagePropertyGIFDelayTime: delay]
                                             : [kCGImagePropertyAPNGUnclampedDelayTime: delay, kCGImagePropertyAPNGDelayTime: delay]
-            CGImageDestinationAddImage(d, try image(f), [(gif ? kCGImagePropertyGIFDictionary : kCGImagePropertyPNGDictionary): time] as CFDictionary)
+            CGImageDestinationAddImage(d, try await image(f), [(gif ? kCGImagePropertyGIFDictionary : kCGImagePropertyPNGDictionary): time] as CFDictionary)
             try await pause(i, frames.count, progress)
         }
         guard CGImageDestinationFinalize(d) else { throw ExportError.failed("The file could not be written.") }
@@ -172,7 +184,10 @@ struct Exporter {
         ])
         writer.add(input)
         var sound: SoundTrackWriter?
-        if options.includesSound && document.audioTracks.contains(where: { !$0.isMuted && !$0.clips.isEmpty }) {
+        if options.includesSound, let reel {
+            if let mix = try await reel.sound() { sound = SoundTrackWriter(left: mix.left, right: mix.right, repeats: options.repeats) }
+            if let s = sound, writer.canAdd(s.input) { writer.add(s.input) } else { sound = nil }
+        } else if options.includesSound && document.audioTracks.contains(where: { !$0.isMuted && !$0.clips.isEmpty }) {
             let range = document.activeRange, fps = Double(document.fps), tracks = document.audioTracks, sounds = sounds, rate = document.fps
             let mix = await Task.detached(priority: .userInitiated) {
                 AudioMixer.mix(tracks, sounds: sounds, fps: rate, from: Double(range.first) / fps, duration: Double(range.count) / fps)
@@ -197,7 +212,7 @@ struct Exporter {
                 var made: CVPixelBuffer?
                 CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made)
                 guard let buffer = made else { throw ExportError.failed("Not enough memory to encode the film.") }
-                try draw(try image(f), into: buffer, w, h)
+                try draw(try await image(f), into: buffer, w, h)
                 guard adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: CMTimeScale(document.fps))) else {
                     throw ExportError.failed(writer.error?.localizedDescription ?? "The video encoder stopped.")
                 }

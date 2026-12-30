@@ -149,6 +149,48 @@ final class StudioUITests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
+    func testScenesAndStoryboard() {
+        app.buttons["Storyboard"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Add Scene"].firstMatch.waitForExistence(timeout: 10))
+        app.buttons["Add Scene"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Open Scene 2"].waitForExistence(timeout: 5), "a scene was added")
+        app.buttons["Scene 1 options"].tap()
+        app.buttons["Duplicate"].tap()
+        XCTAssertTrue(app.buttons["Open Scene 1 copy"].waitForExistence(timeout: 5), "a scene was copied")
+        app.buttons["After Scene 1"].tap()
+        shot("scene_change")
+        app.buttons["Dissolve"].firstMatch.tap()
+        at(0.5, 0.95).tap()
+        XCTAssertEqual(app.buttons["After Scene 1"].value as? String, "Dissolve")
+        let action = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Action of scene 1'")).firstMatch
+        action.tap()
+        action.typeText("The ball bounces in")
+        shot("scene_typing")
+        app.buttons["Length of Scene 2"].firstMatch.tap()
+        if app.switches["Set the length"].waitForExistence(timeout: 5) { app.switches["Set the length"].switches.firstMatch.tap() }
+        shot("scene_length")
+        at(0.5, 0.95).tap()
+        shot("storyboard")
+        app.buttons["Play Film"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Pause film"].waitForExistence(timeout: 20), "the film plays")
+        shot("film_player")
+        XCTAssertTrue(app.buttons["Resume film"].waitForExistence(timeout: 30), "it stops at the end")
+        app.buttons["Close player"].tap()
+        app.buttons["Open Scene 2"].tap()
+        XCTAssertTrue(app.buttons["Scene"].firstMatch.waitForExistence(timeout: 10), "the scene menu shows")
+        at(0.3, 0.3).press(forDuration: 0.05, thenDragTo: at(0.5, 0.5))
+        shot("scene_open")
+        app.buttons["Scene"].firstMatch.tap()
+        app.buttons["Scene 1"].firstMatch.tap()
+        app.buttons["Export"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Whole Film"].waitForExistence(timeout: 5))
+        shot("scene_export")
+        app.buttons["Close"].firstMatch.tap()
+        app.buttons["Projects"].tap()
+        XCTAssertTrue(app.staticTexts["Bouncing ball"].firstMatch.waitForExistence(timeout: 5))
+        shot("gallery")
+    }
+
     func testEffects() {
         app.buttons["Close Layers"].tap()
         app.buttons["Effects"].firstMatch.tap()

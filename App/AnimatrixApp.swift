@@ -7,20 +7,32 @@ struct AnimatrixApp: App {
     }
 }
 
+/// The scene being worked on, with the storyboard a tap away.
+private struct FilmView: View {
+    @Bindable var film: FilmModel
+    let close: () -> Void
+    var body: some View {
+        // Each scene gets a fresh studio, so nothing from the last one lingers.
+        StudioView(model: film.studio, film: film, close: close).id(ObjectIdentifier(film.studio))
+            .fullScreenCover(isPresented: $film.showsStoryboard) { StoryboardView(film: film).preferredColorScheme(.dark) }
+    }
+}
+
 struct RootView: View {
     private let store = ProjectStore(root: URL.documentsDirectory.appendingPathComponent("Films", isDirectory: true))
-    @State private var studio: StudioModel?
+    @State private var film: FilmModel?
+    private var studio: StudioModel? { film?.studio }
     @State private var problem: String?
 
     var body: some View {
         ZStack {
-            if let studio {
-                StudioView(model: studio) { self.studio = nil }.transition(.opacity)
+            if let film {
+                FilmView(film: film) { self.film = nil }.transition(.opacity)
             } else {
-                GalleryView(store: store, open: open).transition(.opacity)
+                GalleryView(store: store) { open($0) }.transition(.opacity)
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: studio == nil)
+        .animation(.easeInOut(duration: 0.2), value: film == nil)
         .alert("Couldn't Open Film", isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) {
             Button("OK") {}
         } message: { Text(problem ?? "") }
@@ -43,13 +55,8 @@ struct RootView: View {
         #endif
     }
 
-    private func open(_ film: AnimDocument) {
-        do {
-            let loaded = try store.load(film.id, codecTag: LZ4Codec().tag)
-            // Keep every file when the backup was used: the damaged save may have needed them.
-            if !loaded.usedBackup { store.removeUnusedDrawings(loaded.document) }
-            studio = try StudioModel(loaded: loaded, store: store)
-        } catch { problem = error.localizedDescription }
+    private func open(_ id: UUID) {
+        do { film = try FilmModel(id, store: store) } catch { problem = error.localizedDescription }
     }
 
     #if DEBUG
@@ -57,7 +64,7 @@ struct RootView: View {
     private func openFigure() {
         let film = AnimDocument.new(name: "Walker", width: 1920, height: 1080, fps: 24)
         do { try store.save(film, changed: [:], codecTag: LZ4Codec().tag) } catch { problem = error.localizedDescription; return }
-        open(film)
+        open(film.id)
         guard let m = studio else { return }
         let r = m.renderer, body = RigLibrary.person(in: CGRect(x: 640, y: 120, width: 520, height: 840))
         func color(_ role: String) -> String { role.hasSuffix(".L") ? "2F7F79" : (role.hasSuffix(".R") ? "3A6EA5" : (role == "head" ? "F1C9A5" : "E88A3C")) }
@@ -84,7 +91,7 @@ struct RootView: View {
     private func openDemo() {
         let film = AnimDocument.new(name: "Bouncing ball", width: 1920, height: 1080, fps: 24)
         do { try store.save(film, changed: [:], codecTag: LZ4Codec().tag) } catch { problem = error.localizedDescription; return }
-        open(film)
+        open(film.id)
         guard let m = studio else { return }
         let r = m.renderer
         for i in 0..<8 {

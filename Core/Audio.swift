@@ -102,6 +102,12 @@ struct AudioTrack: Codable, Hashable, Identifiable {
 }
 
 enum AudioMixer {
+    /// Rounds off peaks gently where loud clips overlap.
+    static func limit(_ x: Float) -> Float {
+        let a = abs(x)
+        return a <= 0.8 ? x : (x < 0 ? -1 : 1) * (0.8 + 0.2 * (1 - exp(-(a - 0.8) / 0.2)))
+    }
+
     /// Mixes every track over a stretch of the film. Returns left and right channels.
     static func mix(_ tracks: [AudioTrack], sounds: [String: Sound], fps: Int, from: Double, duration: Double) -> (left: [Float], right: [Float]) {
         let n = max(0, Int((duration * Sound.rate).rounded()))
@@ -132,11 +138,6 @@ enum AudioMixer {
                     }
                 }
             }
-        }
-        // Rounds off peaks gently where loud clips overlap.
-        func limit(_ x: Float) -> Float {
-            let a = abs(x)
-            return a <= 0.8 ? x : (x < 0 ? -1 : 1) * (0.8 + 0.2 * (1 - exp(-(a - 0.8) / 0.2)))
         }
         for i in 0..<n { left[i] = limit(left[i]); right[i] = limit(right[i]) }
         return (left, right)

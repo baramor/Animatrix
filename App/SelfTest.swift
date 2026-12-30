@@ -353,6 +353,86 @@ enum SelfTest {
                 check("restyling a mouth shows", r.pixels(m.document, frame: 1) != shown)
             }
 
+            // A film of three scenes: red, blue, then a small green one, told apart by their backgrounds.
+            do {
+                var first = AnimDocument.new(name: "Scenes", width: 400, height: 200, fps: 10)
+                first.background = RGBA(r: 1, g: 0, b: 0)
+                first.layers[0].holdLast(through: 9)
+                try store.save(first, changed: [:], codecTag: 1)
+                let f = try FilmModel(first.id, store: store)
+                check("scenes: an old film has one", f.film.scenes.count == 1 && !f.hasManyScenes)
+                f.addScene(opens: true)
+                let blue = f.current
+                check("scenes: a new one opens", blue != first.id && f.studio.document.width == 400 && f.studio.document.fps == 10)
+                f.studio.edit("Blue") { $0.background = RGBA(r: 0, g: 0, b: 1); $0.layers[0].holdLast(through: 9) }
+                await f.studio.importSound(try voice(), name: "Voice", at: 0)
+                f.studio.edit("Length") { $0.ignoresAudioLength = true }
+                f.addScene(opens: true)
+                let green = f.current
+                f.studio.edit("Green") { $0.background = RGBA(r: 0, g: 1, b: 0); $0.camera = Camera(width: 200, height: 200) }
+                check("scenes: open one by one", f.open(first.id) && f.studio.document.background.r == 1 && f.film.scenes.map(\.frames) == [10, 10, 2], "\(f.film.scenes.map(\.frames))")
+                f.editScene(first.id, "c") { $0.change = SceneChange(kind: .dissolve, frames: 3) }
+                f.editScene(blue, "c") { $0.change = SceneChange(kind: .fadeBlack, frames: 4) }
+                f.editScene(green, "l") { $0.length = 13 }
+                func color(_ reel: FilmReel, _ frame: Int, _ x: Int = 200, _ y: Int = 100, clear: Bool = false) async throws -> [Int] {
+                    try await reel.prepare(frame)
+                    let image = try reel.image(frame, transparent: clear)
+                    var px = [UInt8](repeating: 0, count: 4)
+                    let c = CGContext(data: &px, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: PixelImage.space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                    c.interpolationQuality = .none
+                    c.draw(image, in: CGRect(x: -x, y: -y, width: image.width, height: image.height))
+                    return px.map { Int($0) }
+                }
+                func near(_ a: [Int], _ b: [Int]) -> Bool { zip(a, b).allSatisfy { abs($0 - $1) <= 4 } }
+                var reel = try FilmReel(f.film, store: store)
+                check("film: length", reel.plan.total == 30 && reel.width == 400, "\(reel.plan.total)")
+                let halfway = try await color(reel, 8), before = try await color(reel, 6), after = try await color(reel, 10), dark = try await color(reel, 16)
+                check("film: dissolve", near(before, [255, 0, 0, 255]) && near(halfway, [128, 0, 128, 255]) && near(after, [0, 0, 255, 255]), "\(before) \(halfway) \(after)")
+                check("film: fades to black", near(dark, [0, 0, 0, 255]), "\(dark)")
+                let held = try await color(reel, 29), side = try await color(reel, 29, 20)
+                check("film: a held scene fits inside with bars", near(held, [0, 255, 0, 255]) && near(side, [0, 0, 0, 255]), "\(held) \(side)")
+                for (kind, left, right) in [(SceneChange.Kind.wipeLeft, [255, 0, 0, 255], [0, 0, 255, 255]), (.wipeRight, [0, 0, 255, 255], [255, 0, 0, 255]), (.push, [255, 0, 0, 255], [0, 0, 255, 255])] {
+                    f.editScene(first.id, "c") { $0.change?.kind = kind }
+                    reel = try FilmReel(f.film, store: store)
+                    let a = try await color(reel, 8, 40), b = try await color(reel, 8, 360), clear = try await color(reel, 8, 40, clear: true)
+                    check("film: \(kind.title)", near(a, left) && near(b, right) && clear[3] == 0, "\(a) \(b) \(clear)")
+                }
+                let mix = try await reel.sound()
+                let rate = 4410
+                let quiet = mix?.left[..<(6 * rate)].map(abs).max() ?? 1, loud = mix?.left[(8 * rate)..<(12 * rate)].map(abs).max() ?? 0
+                check("film: sound starts with its scene", mix?.left.count == 30 * rate && quiet == 0 && loud > 0.2, "\(quiet) \(loud)")
+                var options = ExportOptions(format: .mp4)
+                options.repeats = 1
+                let url = try await Exporter(renderer: f.studio.renderer, document: f.studio.document, currentFrame: 0, options: options, reel: reel).run { _ in }
+                let asset = AVURLAsset(url: url)
+                let seconds = try await asset.load(.duration).seconds, size = try await asset.loadTracks(withMediaType: .video)[0].load(.naturalSize)
+                let heard = try await asset.loadTracks(withMediaType: .audio).count
+                check("film: exports as one video", abs(seconds - 3) < 0.05 && size == CGSize(width: 400, height: 200) && heard == 1, "\(seconds) s \(size)")
+                // Order, copies, deleting and undo.
+                f.moveScene(green, onto: first.id)
+                check("scenes: reorder", f.film.scenes.map(\.id) == [green, first.id, blue])
+                f.duplicateScene(blue)
+                check("scenes: duplicate keeps the picture", f.open(f.film.scenes[3].id) && f.studio.document.background.b == 1 && f.studio.document.audioTracks.count == 1)
+                let copy = f.current
+                f.deleteScene(copy)
+                check("scenes: deleting the open one moves on", f.current == blue && f.film.scenes.count == 3)
+                f.undo()
+                check("scenes: undo brings it back", f.film.scenes.count == 4 && f.open(copy))
+                f.undo()
+                check("scenes: undo a copy that is open", f.film.scenes.count == 3 && f.current != copy, "\(f.film.scenes.count)")
+                f.redo()
+                f.undo()
+                f.studio.edit("Speed") { $0.fps = 12 }
+                f.deleteScene(first.id)
+                let pdf = try StoryboardPDF.write(f.film) { f.thumbnail($0) }
+                check("storyboard pdf", (try? Data(contentsOf: pdf).count) ?? 0 > 2000)
+                check("scenes: close", f.close())
+                let back = try FilmModel(first.id, store: store)
+                check("scenes: come back in order at one speed", back.film.scenes.map(\.id) == [green, blue] && back.open(blue) && back.studio.document.fps == 12 && back.studio.document.background.b == 1)
+                check("scenes: film is listed once", store.films().filter { $0.id == first.id }.map(\.scenes) == [2])
+                _ = back.close()
+            }
+
             // Save and reopen.
             let frames = (0..<m.document.frameCount).map { r.pixels(m.document, frame: $0) }
             m.saveNow()

@@ -662,3 +662,123 @@ final class StorageTests: XCTestCase {
 func XCTAssertEqual(_ a: Int, _ b: Int, accuracy: Int, _ m: String = "", file: StaticString = #filePath, line: UInt = #line) {
     XCTAssertTrue(abs(a - b) <= accuracy, "\(a) vs \(b) \(m)", file: file, line: line)
 }
+
+final class FilmTests: XCTestCase {
+    private func film(_ lengths: [Int], _ changes: [SceneChange?] = []) -> Film {
+        var f = Film(AnimDocument.new(name: "F", width: 100, height: 100, fps: 10))
+        f.scenes = lengths.enumerated().map { i, n in
+            var s = SceneEntry(id: UUID(), name: "\(i)", frames: n)
+            s.change = i < changes.count ? changes[i] : nil
+            return s
+        }
+        return f
+    }
+
+    func testCutsAndHolds() {
+        var f = film([5, 3, 4])
+        f.scenes[1].length = 6
+        f.scenes[2].length = 2
+        let p = FilmPlan(f)
+        XCTAssertEqual(p.total, 13)
+        XCTAssertEqual((0..<13).map { p.moment(at: $0).part }, [0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 2])
+        XCTAssertEqual((5..<13).map { p.moment(at: $0).frame }, [0, 1, 2, 2, 2, 2, 0, 1], "a long scene holds its last picture")
+    }
+
+    func testDissolveOverlaps() {
+        let p = FilmPlan(film([10, 10], [SceneChange(kind: .dissolve, frames: 4)]))
+        XCTAssertEqual(p.total, 16)
+        XCTAssertNil(p.moment(at: 5).next)
+        for (k, f) in (6..<10).enumerated() {
+            let m = p.moment(at: f)
+            XCTAssertEqual([m.part, m.frame, m.next ?? -1, m.nextFrame], [0, f, 1, k])
+            XCTAssertEqual(m.amount, Double(k + 1) / 5, accuracy: 1e-9)
+        }
+        XCTAssertEqual(p.moment(at: 10), FilmPlan.Moment(part: 1, frame: 4))
+    }
+
+    func testFadesKeepLengthAndReachBlack() {
+        let p = FilmPlan(film([10, 10], [SceneChange(kind: .fadeBlack, frames: 6), SceneChange(kind: .fadeWhite, frames: 4)]))
+        XCTAssertEqual(p.total, 20)
+        XCTAssertEqual((6..<14).map { (p.moment(at: $0).amount * 3).rounded() }, [0, 1, 2, 3, 2, 1, 0, 0])
+        XCTAssertEqual(p.moment(at: 19).amount, 1)
+        XCTAssertEqual(p.moment(at: 19).kind, .fadeWhite)
+        XCTAssertEqual(p.moment(at: 15).amount, 0)
+    }
+
+    func testRandomFilmsAreContinuous() {
+        var rng = SplitMix64(state: 5)
+        func roll(_ n: Int) -> Int { Int(rng.next() % UInt64(n)) }
+        for _ in 0..<400 {
+            let n = 1 + roll(6)
+            let f = film((0..<n).map { _ in 1 + roll(12) }, (0..<n).map { _ in roll(3) == 0 ? nil : SceneChange(kind: SceneChange.Kind.allCases[roll(6)], frames: 1 + roll(20)) })
+            let p = FilmPlan(f)
+            XCTAssertGreaterThan(p.total, 0)
+            var seen = Set<Int>(), last = 0
+            for t in 0..<p.total {
+                let m = p.moment(at: t)
+                XCTAssert(m.part == last || m.part == last + 1); last = m.part
+                XCTAssert((0..<f.scenes[m.part].frames).contains(m.frame)); XCTAssert((0...1).contains(m.amount))
+                if let x = m.next { XCTAssertEqual(x, m.part + 1); XCTAssert((0..<f.scenes[x].frames).contains(m.nextFrame)); seen.insert(x) }
+                seen.insert(m.part)
+            }
+            XCTAssertEqual(seen.count, n, "every scene is seen")
+        }
+    }
+
+    func testSoundLandsWithItsScene() {
+        var f = film([10, 10], [SceneChange(kind: .dissolve, frames: 5)])
+        f.scenes[1].frames = 20
+        let p = FilmPlan(f)
+        var mix = FilmMix(frames: p.total, fps: 10)
+        let tone = Sound(left: [Int16](repeating: 16384, count: 88_200))
+        let clip = AudioClip(name: "t", file: "t", start: 0, duration: 2, fileDuration: 2)
+        mix.add([AudioTrack(name: "t", clips: [clip])], sounds: ["t": tone], part: p.parts[1])
+        XCTAssertEqual(mix.left.count, 110_250)
+        XCTAssertEqual(mix.left[22_000], 0)
+        XCTAssertEqual(mix.left[22_050 + 11_025], 0.25, accuracy: 0.01)
+        XCTAssertEqual(mix.left[80_000], 0.5, accuracy: 0.01)
+        mix.add(FilmMusic(name: "m", file: "m", duration: 2, volume: 1), tone)
+        mix.finish()
+        XCTAssertEqual(mix.left[1000], 0.5, accuracy: 0.01)
+        XCTAssertEqual(mix.left[100_000], 0.5, accuracy: 0.01, "music ends when its file does")
+    }
+
+    func testStorage() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), fm = FileManager.default
+        defer { try? fm.removeItem(at: root) }
+        let store = ProjectStore(root: root)
+        var doc = AnimDocument.new(name: "Old", width: 50, height: 50, fps: 12)
+        let drawing = doc.layers[0].exposures[0].drawing, tiles: TileMap = [TileKey(x: 0, y: 0): Data([1])]
+        try store.save(doc, changed: [drawing: tiles], codecTag: 0)
+        // A film from before scenes.
+        XCTAssertEqual(store.films().first?.scenes, 1)
+        var film = try store.loadFilm(doc.id).film
+        XCTAssertEqual(film.scenes.map(\.frames), [2])
+        let copy = try store.copyScene(doc.id, in: doc.id)
+        film.scenes.append(SceneEntry(id: copy, name: film.nextName, frames: 2))
+        try store.saveFilm(film)
+        XCTAssertEqual(store.films().count, 1, "scenes are not listed as films")
+        XCTAssertEqual(try store.sceneStore(copy, in: film.id).load(copy, codecTag: 0).tiles[drawing], tiles)
+        // Copying a film brings every scene along.
+        let twin = try store.duplicateFilm(film.id)
+        let other = try store.loadFilm(twin).film
+        XCTAssertEqual(other.scenes.map(\.id), [twin, copy])
+        XCTAssertNotNil(store.sceneStore(copy, in: twin).document(copy))
+        try store.renameFilm(twin, to: "New")
+        XCTAssertEqual(try store.loadFilm(twin).film.name, "New"); XCTAssertEqual(store.document(twin)?.name, "New")
+        XCTAssertEqual(try store.loadFilm(film.id).film.name, "Old")
+        // Losing the list keeps the scenes.
+        for n in ["film.json", "film.backup.json"] { try? Data("x".utf8).write(to: store.folder(film.id).appendingPathComponent(n)) }
+        let saved = try store.loadFilm(film.id)
+        XCTAssertTrue(saved.isRecovered); XCTAssertEqual(saved.film.scenes.map(\.id), [doc.id, copy])
+        // Deleting the first scene keeps the film.
+        film.scenes.removeFirst()
+        try store.saveFilm(film)
+        store.removeUnusedScenes(film)
+        doc = store.document(film.id)!
+        XCTAssertNil(try store.load(film.id, codecTag: 0).tiles[drawing])
+        XCTAssertEqual(try store.loadFilm(film.id).film.scenes.map(\.id), [copy])
+        XCTAssertEqual(try store.sceneStore(copy, in: film.id).load(copy, codecTag: 0).tiles[drawing], tiles)
+        XCTAssertEqual(store.films().count, 2)
+    }
+}

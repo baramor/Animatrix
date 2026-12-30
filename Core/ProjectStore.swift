@@ -67,6 +67,9 @@ struct ProjectStore {
         return nil
     }
 
+    /// Just the layers and timing, without any artwork.
+    func document(_ id: UUID) -> AnimDocument? { readDocument(folder(id))?.0 }
+
     func load(_ id: UUID, codecTag: UInt8) throws -> Loaded {
         let f = folder(id)
         guard let (read, usedBackup) = readDocument(f) else { throw StoreError.unreadable(f.lastPathComponent) }

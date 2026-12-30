@@ -141,6 +141,8 @@ final class StudioModel {
     @ObservationIgnored var compositeDirty = true
     @ObservationIgnored var viewDirty = true
     @ObservationIgnored var fitCanvas: (() -> Void)?
+    /// Tells the film that this scene's length or picture may have changed.
+    @ObservationIgnored var onSave: (() -> Void)?
     @ObservationIgnored private var history = History()
     @ObservationIgnored private var centerCache: (drawing: UUID, revision: Int, center: CGPoint?)?
     @ObservationIgnored private var editStart: AnimDocument?
@@ -983,6 +985,7 @@ final class StudioModel {
             try store.save(document, changed: changed, vectors: vectors, codecTag: renderer.codec.tag, thumbnail: thumbnail)
             savedVectors.merge(vectors) { $1 }
             saveState = .saved
+            onSave?()
         } catch {
             renderer.markUnsaved(changed.keys)
             saveState = .failed

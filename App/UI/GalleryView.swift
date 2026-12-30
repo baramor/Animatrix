@@ -2,11 +2,11 @@ import SwiftUI
 
 struct GalleryView: View {
     let store: ProjectStore
-    let open: (AnimDocument) -> Void
-    @State private var films: [AnimDocument] = []
+    let open: (UUID) -> Void
+    @State private var films: [ProjectStore.FilmInfo] = []
     @State private var isCreating = false
-    @State private var renaming: AnimDocument?
-    @State private var deleting: AnimDocument?
+    @State private var renaming: ProjectStore.FilmInfo?
+    @State private var deleting: ProjectStore.FilmInfo?
     @State private var name = ""
     @State private var problem: String?
 
@@ -43,14 +43,14 @@ struct GalleryView: View {
         .tint(Theme.accent)
         .onAppear(perform: reload)
         .sheet(isPresented: $isCreating) {
-            NewFilmView { doc in attempt { try store.save(doc, changed: [:], codecTag: 1); open(doc) } }
+            NewFilmView { doc in attempt { try store.save(doc, changed: [:], codecTag: 1); open(doc.id) } }
         }
         .alert("Rename Film", isPresented: Binding { renaming != nil } set: { if !$0 { renaming = nil } }, presenting: renaming) { film in
             TextField("Name", text: $name)
             Button("Cancel", role: .cancel) {}
             Button("Rename") {
                 let n = name.trimmingCharacters(in: .whitespaces)
-                if !n.isEmpty { attempt { try store.rename(film.id, to: n) } }
+                if !n.isEmpty { attempt { try store.renameFilm(film.id, to: n) } }
             }
         }
         .alert("Delete Film?", isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } }, presenting: deleting) { film in
@@ -62,24 +62,24 @@ struct GalleryView: View {
         } message: { Text(problem ?? "") }
     }
 
-    private func reload() { films = store.list() }
+    private func reload() { films = store.films() }
     private func attempt(_ work: () throws -> Void) {
         do { try work() } catch { problem = error.localizedDescription }
         reload()
     }
 
-    private func card(_ film: AnimDocument) -> some View {
-        Button { open(film) } label: {
+    private func card(_ film: ProjectStore.FilmInfo) -> some View {
+        Button { open(film.id) } label: {
             VStack(alignment: .leading, spacing: 10) {
                 ZStack {
                     Color(film.background)
-                    if let image = UIImage(contentsOfFile: store.thumbnailURL(film.id).path) { Image(uiImage: image).resizable().scaledToFit() }
+                    if let image = UIImage(contentsOfFile: film.thumbnail.path) { Image(uiImage: image).resizable().scaledToFit() }
                 }
                 .aspectRatio(16 / 10, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(film.name).font(.headline).lineLimit(1)
-                    Text("\(String(format: "%.1f", Double(film.frameCount) / Double(film.fps))) s at \(film.fps) fps, edited \(film.modified.formatted(.relative(presentation: .named)))")
+                    Text("\(film.scenes > 1 ? "\(film.scenes) scenes, " : "")\(String(format: "%.1f", film.seconds)) s at \(film.fps) fps, edited \(film.modified.formatted(.relative(presentation: .named)))")
                         .font(.footnote).foregroundStyle(Theme.dim).lineLimit(1)
                 }
             }
@@ -87,7 +87,7 @@ struct GalleryView: View {
         .buttonStyle(PressStyle())
         .contextMenu {
             Button("Rename", systemImage: "pencil") { name = film.name; renaming = film }
-            Button("Duplicate", systemImage: "plus.square.on.square") { attempt { try store.duplicate(film.id) } }
+            Button("Duplicate", systemImage: "plus.square.on.square") { attempt { try store.duplicateFilm(film.id) } }
             Button("Delete", systemImage: "trash", role: .destructive) { deleting = film }
         }
     }

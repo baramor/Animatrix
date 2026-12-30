@@ -60,6 +60,7 @@ final class Workspace {
 
 struct StudioView: View {
     @Bindable var model: StudioModel
+    let film: FilmModel
     let close: () -> Void
     @State private var workspace = Workspace()
     @State private var showsExport = false
@@ -83,15 +84,11 @@ struct StudioView: View {
         .ignoresSafeArea(.keyboard)
         .statusBarHidden(workspace.isFullScreen)
         .persistentSystemOverlays(workspace.isFullScreen ? .hidden : .automatic)
-        .sheet(isPresented: $showsExport) { ExportView(model: model) }
+        .sheet(isPresented: $showsExport) { ExportView(model: model, film: film) }
         .sheet(isPresented: $showsFilm) { FilmSettingsView(model: model) }
         .onChange(of: phase) { _, new in
             guard new != .active else { return }
-            model.finishRecording()
-            model.stop()
-            model.finishSelection()
-            model.finishPen()
-            model.saveNow()
+            film.settle()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in model.renderer.trimCache() }
     }
@@ -172,15 +169,7 @@ struct StudioView: View {
     private var topBar: some View {
         HStack(spacing: 4) {
             IconButton(title: "Projects", symbol: "chevron.left") {
-                model.finishRecording()
-                model.stop()
-                model.finishSelection()
-                model.finishPen()
-                model.saveNow()
-                if model.saveState == .saved {
-                    model.soundPlayer.shutDown()
-                    close()
-                }
+                if film.close() { close() }
             }
             Button { showsFilm = true } label: {
                 VStack(alignment: .leading, spacing: 1) {
@@ -191,6 +180,8 @@ struct StudioView: View {
             }
             .buttonStyle(PressStyle())
             .accessibilityHint("Opens film settings")
+            IconButton(title: "Storyboard", symbol: "rectangle.split.3x1") { film.showStoryboard() }.padding(.leading, 6)
+            if film.hasManyScenes { SceneMenu(film: film) }
             saveMark.padding(.leading, 8)
             Spacer(minLength: 12)
             IconButton(title: "Undo", symbol: "arrow.uturn.backward") { model.undo() }
