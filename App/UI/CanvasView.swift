@@ -51,6 +51,13 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     private let pivotMark = CAShapeLayer()
     private var boxCache: (drawing: UUID, tiles: Int, box: CGRect?)?
     private var strokeBrush: Brush?
+    /// Smudge and blur change the live picture directly, so there is nothing to preview.
+    private var isSmearing = false
+    private let guideLines = CAShapeLayer()
+    private let guideDots = CAShapeLayer()
+    /// Where the stroke began on the page, and the perspective line it settled on.
+    private var guideStart: CGPoint?
+    private var guideWay: PerspectiveGuide.Point?
     private let pan = UIPanGestureRecognizer()
     private let pinch = UIPinchGestureRecognizer()
     private let rotate = UIRotationGestureRecognizer()
@@ -66,6 +73,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         case scalePose(center: CGPoint, last: CGPoint)
         case turnPose(center: CGPoint, last: CGPoint)
         case movePivot
+        case guide(Int)
     }
 
     init(model: StudioModel) {
@@ -99,6 +107,14 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         pivotMark.fillColor = nil
         pivotMark.strokeColor = UIColor(Theme.accent).cgColor
         pivotMark.lineWidth = 2
+        guideLines.fillColor = nil
+        guideLines.strokeColor = UIColor(Theme.accent).withAlphaComponent(0.38).cgColor
+        guideLines.lineWidth = 1
+        guideDots.fillColor = UIColor(Theme.accent).cgColor
+        guideDots.strokeColor = UIColor.white.cgColor
+        guideDots.lineWidth = 2
+        layer.addSublayer(guideLines)
+        layer.addSublayer(guideDots)
         for l in [trail, trailDots, trailKeys] { layer.addSublayer(l) }
         layer.addSublayer(outline)
         layer.addSublayer(handles)
@@ -172,20 +188,24 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
 
     private func draw() {
         model.tick()
-        if strokeDirty, model.isVector {
+        if strokeDirty, isSmearing {
+            strokeDirty = false
+            model.compositeDirty = true
+        } else if strokeDirty, model.isVector, !model.isMasking {
             strokeDirty = false
             previewVector()
             model.compositeDirty = true
         } else if strokeDirty, let layer = model.activeLayer {
             strokeDirty = false
-            model.renderer.previewStroke(on: model.activeExposure?.drawing, layer: layer.id, paint: model.currentPaint)
+            model.renderer.previewStroke(on: model.paintTarget, layer: layer.id, isMask: model.isMasking, paint: model.currentPaint)
             model.compositeDirty = true
         }
         guard model.compositeDirty || model.viewDirty, metalLayer.drawableSize.width > 0, metalLayer.drawableSize.height > 0 else { return }
         if model.compositeDirty || shown == nil {
             let page = model.renderer.composite(model.document, frame: model.currentFrame, activeLayer: model.activeLayerID,
                                                 onion: model.isPlaying || model.looksThroughCamera ? nil : model.onion,
-                                                restingRig: model.isPlaying || model.looksThroughCamera ? nil : model.restingRig, effects: model.showsEffects)
+                                                restingRig: model.isPlaying || model.looksThroughCamera ? nil : model.restingRig, effects: model.showsEffects,
+                                                editingMask: model.isMasking && !model.isPlaying && !model.looksThroughCamera ? model.activeLayerID : nil)
             let seen = model.looksThroughCamera ? model.renderer.throughCamera(page, model.document, frame: model.currentFrame) : page
             shown = model.showsEffects ? model.renderer.finish(seen, model.document, frame: model.currentFrame) : seen
         }
@@ -206,6 +226,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         handles.path = nil
+        updateGuides()
         updateMotionMarks()
         if updateRigMarks() { outline.path = nil; return }
         if updateVectorMarks() { return }
@@ -226,6 +247,53 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         } else {
             outline.path = nil
         }
+    }
+
+    private func updateGuides() {
+        guideLines.path = nil
+        guideDots.path = nil
+        guard let g = model.document.perspective, g.isShown || model.movesGuides, !model.isPlaying, !model.looksThroughCamera else { return }
+        let lines = CGMutablePath()
+        for (a, b) in g.lines(width: Double(model.document.width), height: Double(model.document.height)) {
+            lines.move(to: CGPoint(x: a.x, y: a.y).applying(view))
+            lines.addLine(to: CGPoint(x: b.x, y: b.y).applying(view))
+        }
+        guideLines.path = lines
+        if model.movesGuides { guideDots.path = dotPath(g.points.map { CGPoint(x: $0.x, y: $0.y).applying(view) }, 11) }
+    }
+
+    /// Keeps a stroke on the perspective line nearest to where it set off.
+    private func guided(_ c: CGPoint) -> CGPoint {
+        guard let g = model.document.perspective, g.isShown, g.snaps else { return c }
+        let m = model.activeMatrix, page = c.applying(m)
+        guard let start = guideStart else { guideStart = page; return c }
+        let a = PerspectiveGuide.Point(x: start.x, y: start.y), b = PerspectiveGuide.Point(x: page.x, y: page.y)
+        if guideWay == nil {
+            // Wait for a clear direction before choosing a line.
+            guard hypot(page.x - start.x, page.y - start.y) * hypot(view.a, view.b) > 9 else { return start.applying(m.inverted()) }
+            guideWay = g.direction(from: a, toward: b)
+        }
+        guard let way = guideWay else { return c }
+        let q = PerspectiveGuide.project(b, from: a, along: way)
+        return CGPoint(x: q.x, y: q.y).applying(m.inverted())
+    }
+
+    func guided(_ s: StrokeSample) -> StrokeSample {
+        var s = s
+        s.position = guided(s.position)
+        return s
+    }
+
+    /// The far end of a straight line, turned to fit the perspective.
+    func guidedEnd(from: CGPoint, to: CGPoint) -> CGPoint {
+        guideStart = from.applying(model.activeMatrix)
+        guideWay = nil
+        return guided(to)
+    }
+    var linesFollowGuides: Bool { model.document.perspective.map { $0.isShown && $0.snaps } ?? false }
+    func clearGuide() {
+        guideStart = nil
+        guideWay = nil
     }
 
     func showVectorMarks(line: CGPath, dots: CGPath, arms: CGPath) {
@@ -459,19 +527,42 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     private func begin(at p: CGPoint, _ t: UITouch) {
         let c = canvasPoint(p)
         action = .none
+        clearGuide()
+        if model.movesGuides, let g = model.document.perspective {
+            func away(_ q: PerspectiveGuide.Point) -> CGFloat {
+                let v = CGPoint(x: q.x, y: q.y).applying(view)
+                return hypot(v.x - p.x, v.y - p.y)
+            }
+            if let i = g.points.indices.min(by: { away(g.points[$0]) < away(g.points[$1]) }), away(g.points[i]) < 40 { action = .guide(i) } else {
+                model.show("Drag a round handle to move a vanishing point. Zoom out if you can't see one.")
+            }
+            return
+        }
         if beginRig(at: p, c) { return }
         if beginVector(at: p, c, t) { return }
         switch model.tool {
         case .brush, .eraser:
             guard model.canPaint() else { return }
+            let brush = scaledBrush()
+            if brush.kind != nil {
+                guard let target = model.paintTarget, !model.renderer.isEmpty(target) else { model.show("There's no paint here to \(brush.kind == .blur ? "blur" : "smudge")."); return }
+                action = .stroke
+                isSmearing = true
+                strokeBrush = brush
+                builder = StrokeBuilder(brush: brush, seed: UInt64.random(in: 1...UInt64.max))
+                model.renderer.beginSmear(on: target, layer: model.activeLayerID, isMask: model.isMasking)
+                add(sample(t))
+                return
+            }
             action = .stroke
-            strokeBrush = scaledBrush()
+            strokeBrush = brush
             builder = StrokeBuilder(brush: strokeBrush!, seed: UInt64.random(in: 1...UInt64.max))
             model.renderer.beginStroke()
             add(sample(t))
         case .line, .rectangle, .ellipse:
             guard model.canPaint(), let kind = model.tool.shape else { return }
             strokeBrush = scaledBrush()
+            strokeBrush?.kind = nil
             action = .shape(kind, from: c, to: c)
         case .move:
             if model.looksThroughCamera { model.show("Leave the camera view to move things.") } else { beginPose(at: p) }
@@ -512,12 +603,19 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     }
 
     private func add(_ s: StrokeSample) {
-        guard let stamps = builder?.add(s) else { return }
+        let erases = model.isErasing || isSmearing
+        guard let stamps = builder?.add(erases ? s : guided(s)) else { return }
         send(stamps)
     }
 
     private func send(_ stamps: [Stamp]) {
         let w = Double(model.document.width), h = Double(model.document.height)
+        if isSmearing, let b = strokeBrush {
+            let sides = model.symmetry.mirrored(Stamp(x: 0, y: 0, size: 1, angle: 0, flow: 1), width: w, height: h).count
+            model.renderer.smear(stamps.flatMap { model.symmetry.mirrored($0, width: w, height: h) }, sides: sides, brush: b, keepsAlpha: !model.isMasking && model.activeLayer?.alphaLock == true)
+            strokeDirty = true
+            return
+        }
         model.renderer.add(stamps.flatMap { model.symmetry.mirrored($0, width: w, height: h) }, brush: strokeBrush ?? model.brush)
         strokeDirty = true
     }
@@ -531,9 +629,17 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         case .none: break
         case .stroke: for t in touches { add(sample(t)) }
         case .shape(let kind, let from, _):
-            action = .shape(kind, from: from, to: c)
+            let follows = kind == .line && linesFollowGuides
+            let to = follows ? guidedEnd(from: from, to: c) : c
+            action = .shape(kind, from: from, to: to)
             model.renderer.beginStroke()
-            send(kind.stamps(from: from, to: c, even: model.evenShapes, brush: strokeBrush ?? model.brush))
+            send(kind.stamps(from: from, to: to, even: model.evenShapes && !follows, brush: strokeBrush ?? model.brush))
+        case .guide(let i):
+            let q = pagePoint(last.preciseLocation(in: self))
+            model.editLive { d in
+                guard d.perspective?.points.indices.contains(i) == true else { return }
+                d.perspective!.points[i] = PerspectiveGuide.Point(x: Double(q.x), y: Double(q.y))
+            }
         case .pick: model.pickColor(at: pagePoint(last.preciseLocation(in: self)))
         case .movePose(let from):
             let q = pagePoint(last.preciseLocation(in: self))
@@ -584,7 +690,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         switch action {
         case .stroke:
             if let tail = builder?.finish() { send(tail) }
-            commitStroke(model.isErasing ? "Erase" : "Brush Stroke")
+            if isSmearing { model.paint(strokeBrush?.kind == .blur ? "Blur" : "Smudge") { model.renderer.commitSmear(to: $0) } } else { commitStroke(model.isErasing ? "Erase" : "Brush Stroke") }
         case .shape(_, let from, let to):
             if hypot(to.x - from.x, to.y - from.y) > 1 { commitStroke("Shape") } else { model.renderer.endPreview(); model.canvasChanged() }
         case .lasso:
@@ -598,6 +704,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         case .scalePose: model.endLiveEdit("Scale")
         case .turnPose: model.endLiveEdit("Rotate")
         case .movePivot: model.endLiveEdit("Move Pivot")
+        case .guide: model.endLiveEdit("Move Vanishing Point")
         default: break
         }
         reset()
@@ -613,7 +720,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         cancelVector()
         switch action {
         case .stroke, .shape: model.renderer.endPreview()
-        case .movePose, .scalePose, .turnPose, .movePivot: model.cancelLiveEdit()
+        case .movePose, .scalePose, .turnPose, .movePivot, .guide: model.cancelLiveEdit()
         default: break
         }
         reset()
@@ -622,6 +729,8 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
 
     private func reset() {
         action = .none
+        isSmearing = false
+        clearGuide()
         builder = nil
         strokeDirty = model.penShape != nil
         lasso = []

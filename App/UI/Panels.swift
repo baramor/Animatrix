@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 // MARK: Color
@@ -103,6 +104,10 @@ struct ColorPanel: View {
 
 struct BrushPanel: View {
     @Bindable var model: StudioModel
+    @State private var tips = BrushTips.names()
+    @State private var picked: PhotosPickerItem?
+    @State private var isPickingPhoto = false
+    @State private var isPickingFile = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -143,10 +148,11 @@ struct BrushPanel: View {
 
             if !model.brush.isPixel {
                 group("Tip") {
-                    LabeledSlider(title: "Hardness", value: $model.brush.hardness)
+                    tipPicker
+                    if model.brush.tip == nil { LabeledSlider(title: "Hardness", value: $model.brush.hardness) }
                     LabeledSlider(title: "Roundness", value: $model.brush.roundness, range: 0.1...1)
                     LabeledSlider(title: "Spacing", value: $model.brush.spacing, range: 0.02...1.5)
-                    LabeledSlider(title: "Flow", value: $model.brush.flow, range: 0.02...1)
+                    LabeledSlider(title: model.brush.kind == nil ? "Flow" : "Strength", value: $model.brush.flow, range: 0.02...1)
                     LabeledContent("Angle") {
                         Picker("Angle", selection: $model.brush.angle) {
                             Text("Fixed").tag(Brush.Angle.fixed)
@@ -163,17 +169,89 @@ struct BrushPanel: View {
                     LabeledSlider(title: "Tilt to size", value: $model.brush.tiltSize, range: 0...5)
                     LabeledSlider(title: "Tilt to flow", value: $model.brush.tiltFlow)
                 }
-                group("Texture") {
+                if model.brush.kind == nil { group("Texture") {
                     LabeledSlider(title: "Paper grain", value: $model.brush.grain)
                     LabeledSlider(title: "Grain size", value: $model.brush.grainScale, range: 0.5...8) { String(format: "%.1f px", $0) }
                     LabeledSlider(title: "Wet edge", value: $model.brush.wetEdge)
                     LabeledSlider(title: "Scatter", value: $model.brush.scatter, range: 0...2)
                     LabeledSlider(title: "Size variation", value: $model.brush.sizeJitter)
                     LabeledSlider(title: "Flow variation", value: $model.brush.flowJitter)
-                }
+                } }
             }
             group("Line") { LabeledSlider(title: "Stabilization", value: $model.brush.stabilization, range: 0...0.95) }
         }
+        .photosPicker(isPresented: $isPickingPhoto, selection: $picked, matching: .images)
+        .fileImporter(isPresented: $isPickingFile, allowedContentTypes: [.image]) { result in
+            switch result {
+            case .success(let url):
+                let scoped = url.startAccessingSecurityScopedResource()
+                use((try? Data(contentsOf: url)))
+                if scoped { url.stopAccessingSecurityScopedResource() }
+            case .failure(let error): model.show(error.localizedDescription)
+            }
+        }
+        .onChange(of: picked) { _, item in
+            guard let item else { return }
+            Task {
+                use(try? await item.loadTransferable(type: Data.self))
+                picked = nil
+            }
+        }
+    }
+
+    private func use(_ data: Data?) {
+        guard let image = data.flatMap({ UIImage(data: $0) }) else { model.show("That picture couldn't be read."); return }
+        // Redrawing applies the photo's rotation.
+        let size = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale), k = min(1, 1024 / max(size.width, size.height))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let small = CGSize(width: max(1, size.width * k), height: max(1, size.height * k))
+        guard let flat = UIGraphicsImageRenderer(size: small, format: format).image(actions: { _ in image.draw(in: CGRect(origin: .zero, size: small)) }).cgImage else { return }
+        model.useTip(flat)
+        tips = BrushTips.names()
+    }
+
+    private var tipPicker: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 6) {
+            tipButton(nil, "Round tip")
+            ForEach(tips, id: \.self) { name in
+                tipButton(name, ["builtin.splatter": "Splatter tip", "builtin.bristles": "Bristle tip", "builtin.leaf": "Leaf tip"][name] ?? "Your tip")
+                    .contextMenu {
+                        if !name.hasPrefix("builtin.") {
+                            Button("Delete Tip", systemImage: "trash", role: .destructive) {
+                                BrushTips.delete(name)
+                                for i in model.brushes.indices where model.brushes[i].tip == name { model.brushes[i].tip = nil }
+                                if model.eraser.tip == name { model.eraser.tip = nil }
+                                tips = BrushTips.names()
+                            }
+                        }
+                    }
+            }
+            Menu {
+                Button("From a Photo", systemImage: "photo") { isPickingPhoto = true }
+                Button("From a File", systemImage: "folder") { isPickingFile = true }
+                Button("From This Drawing", systemImage: "scribble") { model.tipFromDrawing(); tips = BrushTips.names() }
+            } label: {
+                Image(systemName: "plus").frame(maxWidth: .infinity, minHeight: 44).foregroundStyle(Theme.text)
+                    .background(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.dim.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+            }
+            .accessibilityLabel("Add brush tip")
+        }
+    }
+
+    private func tipButton(_ name: String?, _ label: String) -> some View {
+        let isOn = model.brush.tip == name
+        return Button { model.brush.tip = name } label: {
+            ZStack {
+                if let name, let p = BrushTips.picture(name) { Image(uiImage: p).resizable().scaledToFit().padding(5) } else { Circle().fill(.white).padding(9) }
+            }
+            .frame(maxWidth: .infinity).frame(height: 44)
+            .background(isOn ? Theme.accent.opacity(0.35) : Theme.raised, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(isOn ? Theme.accent : .clear, lineWidth: 2))
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 
     private func group<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
@@ -227,6 +305,7 @@ struct LayersPanel: View {
     private func row(_ layer: AnimLayer) -> some View {
         let isActive = layer.id == model.activeLayerID
         return HStack(spacing: 8) {
+            if layer.mask != nil { Image(systemName: "theatermasks").font(.caption).foregroundStyle(layer.mask?.isOn == true ? Theme.accent : Theme.dim).accessibilityLabel("Has a mask") }
             if layer.isClipped { Image(systemName: "arrow.turn.left.down").font(.caption).foregroundStyle(Theme.accent).accessibilityLabel("Clipped") }
             RoundedRectangle(cornerRadius: 2).fill(Theme.labels[min(layer.label, Theme.labels.count - 1)]).frame(width: 4, height: 28)
             VStack(alignment: .leading, spacing: 1) {
@@ -274,9 +353,35 @@ struct LayersPanel: View {
             Toggle("Clip to layer below", isOn: Binding { layer.isClipped } set: { v in model.editLayer(layer.id, "Clip Layer") { $0.isClipped = v } })
                 .disabled(model.activeLayerIndex == 0)
             if !layer.isVector { Toggle("Paint only on existing paint", isOn: Binding { layer.alphaLock } set: { v in model.editLayer(layer.id, "Alpha Lock") { $0.alphaLock = v } }) }
+            maskControls(layer)
             Button("Rename") { name = layer.name; renaming = layer.id }
         }
         .font(.footnote)
+    }
+}
+
+private extension LayersPanel {
+    @ViewBuilder func maskControls(_ layer: AnimLayer) -> some View {
+        Theme.line.frame(height: 1)
+        if let mask = layer.mask {
+            Toggle("Mask", isOn: Binding { mask.isOn } set: { v in model.editLayer(layer.id, "Mask") { $0.mask?.isOn = v } })
+            Button { model.wantsMask.toggle() } label: {
+                Text(model.isMasking ? "Painting on Mask" : "Paint on Mask").fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 36)
+                    .foregroundStyle(model.isMasking ? Theme.onAccent : Theme.text)
+                    .background(model.isMasking ? Theme.accent : Theme.raised, in: RoundedRectangle(cornerRadius: 8))
+            }
+            .buttonStyle(PressStyle())
+            if model.isMasking {
+                Text("Brushes hide this layer and the eraser brings it back. Red shows what's hidden.").foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Button("Swap Hidden and Shown") { model.swapMask() }
+                Spacer()
+                Button("Delete Mask", role: .destructive) { model.editLayer(layer.id, "Delete Mask") { $0.mask = nil } }
+            }
+        } else {
+            Button("Add Mask", systemImage: "theatermasks") { model.addMask() }
+        }
     }
 }
 
@@ -334,6 +439,8 @@ struct GuidesPanel: View {
                 }
             }
             Theme.line.frame(height: 1)
+            perspective
+            Theme.line.frame(height: 1)
             Toggle("Even shapes", isOn: $model.evenShapes)
             Text("Draws perfect squares and circles, and snaps lines to 15° steps.").font(.caption).foregroundStyle(Theme.dim)
             Theme.line.frame(height: 1)
@@ -344,5 +451,32 @@ struct GuidesPanel: View {
             Text("When off, one finger moves the canvas and only Apple Pencil or a pointer draws.").font(.caption).foregroundStyle(Theme.dim)
         }
         .font(.subheadline)
+    }
+
+    private func edit(_ name: String, _ change: @escaping (inout PerspectiveGuide) -> Void) {
+        model.edit(name) { if var g = $0.perspective { change(&g); $0.perspective = g } }
+    }
+
+    @ViewBuilder private var perspective: some View {
+        let guide = model.document.perspective
+        LabeledContent("Perspective") {
+            Picker("Perspective", selection: Binding { guide?.points.count ?? 0 } set: { n in
+                let w = Double(model.document.width), h = Double(model.document.height)
+                model.edit("Perspective Guide") { $0.perspective = n == 0 ? nil : .make(n, width: w, height: h) }
+            }) {
+                Text("Off").tag(0)
+                Text("1 point").tag(1)
+                Text("2 points").tag(2)
+                Text("3 points").tag(3)
+            }
+        }
+        if let guide {
+            Toggle("Show lines", isOn: Binding { guide.isShown } set: { v in edit("Perspective Guide") { $0.isShown = v } })
+            Toggle("Strokes follow lines", isOn: Binding { guide.snaps } set: { v in edit("Perspective Guide") { $0.snaps = v } }).disabled(!guide.isShown)
+            Toggle("Move vanishing points", isOn: $model.movesGuides)
+            LabeledSlider(title: "Lines", value: Binding { Double(guide.density) } set: { v in model.editLive { $0.perspective?.density = Int(v.rounded()) } }, range: 4...40, format: { "\(Int($0.rounded()))" }) {
+                model.endLiveEdit("Perspective Guide")
+            }
+        }
     }
 }

@@ -35,6 +35,12 @@ struct Brush: Codable, Hashable, Identifiable {
     var wetEdge: Double = 0
     /// Hard square pixels, no antialiasing.
     var isPixel = false
+    /// Works on paint already there instead of adding any.
+    var kind: Kind?
+    /// Picture used as the tip, by name. Nil is round.
+    var tip: String?
+
+    enum Kind: String, Codable { case smudge, blur }
 
     static let sizeRange = 1.0...400.0
 
@@ -57,6 +63,11 @@ struct Brush: Codable, Hashable, Identifiable {
         Brush(id: stable(9), name: "Charcoal", symbol: "scribble.variable", size: 46, flow: 0.35, spacing: 0.1, hardness: 0.45, roundness: 0.6,
               angle: .random, pressureSize: 0.3, pressureFlow: 0.7, tiltSize: 1.8, tiltFlow: 0.4, grain: 0.9, grainScale: 2.6, scatter: 0.12, sizeJitter: 0.25, flowJitter: 0.4, stabilization: 0.05),
         Brush(id: stable(10), name: "Pixel", symbol: "square.grid.3x3.fill", size: 1, spacing: 1, hardness: 1, pressureSize: 0, stabilization: 0, isPixel: true),
+        Brush(id: stable(11), name: "Smudge", symbol: "hand.point.up.left", size: 48, flow: 0.93, spacing: 0.04, hardness: 0.35, pressureSize: 0.2, pressureFlow: 0.25, stabilization: 0.1, kind: .smudge),
+        Brush(id: stable(12), name: "Blur", symbol: "drop.halffull", size: 70, flow: 0.5, spacing: 0.1, hardness: 0.2, pressureSize: 0.1, pressureFlow: 0.6, stabilization: 0.1, kind: .blur),
+        Brush(id: stable(13), name: "Splatter", symbol: "sparkles", size: 90, spacing: 0.7, angle: .random, pressureSize: 0.4, scatter: 0.35, sizeJitter: 0.5, stabilization: 0, tip: "builtin.splatter"),
+        Brush(id: stable(14), name: "Dry Brush", symbol: "paintbrush", size: 60, flow: 0.6, spacing: 0.03, angle: .followsStroke, pressureSize: 0.3, pressureFlow: 0.4, grain: 0.35, grainScale: 1.6, tip: "builtin.bristles"),
+        Brush(id: stable(15), name: "Leaves", symbol: "leaf", size: 64, spacing: 0.6, angle: .random, pressureSize: 0.3, scatter: 0.7, sizeJitter: 0.45, flowJitter: 0.3, stabilization: 0, tip: "builtin.leaf"),
     ]
 
     static let eraser = Brush(id: stable(100), name: "Eraser", symbol: "eraser", size: 40, spacing: 0.05, hardness: 0.9, pressureSize: 0.3, stabilization: 0.1)
@@ -208,7 +219,8 @@ struct StrokeBuilder {
         }
         let angle: Double
         switch brush.angle {
-        case .fixed: angle = .pi / 4
+        // Pictures stay upright.
+        case .fixed: angle = brush.tip == nil ? .pi / 4 : 0
         case .followsStroke: angle = direction
         case .followsPencil: angle = s.azimuth + .pi / 2
         case .random: angle = rng.signed() * .pi

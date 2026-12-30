@@ -109,7 +109,7 @@ struct RootView: View {
         }
         m.addLayer()
         m.go(to: 0)
-        for (n, brush) in Brush.presets.dropLast().enumerated() {
+        for (n, brush) in Brush.presets.prefix(9).enumerated() {
             m.brushID = brush.id
             m.color = Settings.starterSwatches[(n + 2) % 8]
             m.paint("Sample") { id in

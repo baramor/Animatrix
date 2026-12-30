@@ -158,7 +158,14 @@ final class StudioModel {
         self.store = store
         renderer = try Renderer(width: loaded.document.width, height: loaded.document.height, tiles: loaded.tiles)
         activeLayerID = loaded.document.layers.last?.id ?? UUID()
-        brushes = Settings.load("brushes") ?? Brush.presets
+        // Brushes added in later versions join the ones already saved.
+        var kept: [Brush] = Settings.load("brushes") ?? Brush.presets
+        if (Settings.load("brushSet") ?? 1) < 2 {
+            kept += Brush.presets.filter { p in p.id != Brush.stable(100) && !kept.contains { $0.id == p.id } }
+            Settings.save(kept, "brushes")
+            Settings.save(2, "brushSet")
+        }
+        brushes = kept
         brushID = Settings.load("brushID") ?? Brush.presets[1].id
         eraser = Settings.load("eraser") ?? Brush.eraser
         recentColors = Settings.load("recentColors") ?? []
@@ -192,6 +199,16 @@ final class StudioModel {
     var stylesPicture = false
     var copiedEffects: [Effect] = []
     var savedEffects: [SavedEffects] { didSet { Settings.save(savedEffects, "savedEffects") } }
+
+    // MARK: Mask and guide state
+
+    /// Painting goes to the active layer's mask instead of its artwork.
+    var wantsMask = false { didSet { if wantsMask != oldValue { finishSelection(); finishPen(); deselectShapes(); canvasChanged() } } }
+    var isMasking: Bool { wantsMask && activeLayer?.mask != nil }
+    /// Drags on the canvas move vanishing points.
+    var movesGuides = false { didSet { viewDirty = true } }
+    /// Where strokes go: the drawing under the playhead, or the mask.
+    var paintTarget: UUID? { isMasking ? activeLayer?.mask?.drawing : activeExposure?.drawing }
 
     // MARK: Rig state
 
@@ -311,6 +328,8 @@ final class StudioModel {
     }
 
     private func changed(_ drawings: [UUID]) {
+        if activeLayer?.mask == nil { wantsMask = false }
+        if document.perspective == nil { movesGuides = false }
         if document.camera == nil { editsCamera = false; looksThroughCamera = false }
         if document.index(of: activeLayerID) == nil { activeLayerID = document.layers.last?.id ?? UUID() }
         soundPlayer.prepare(document, sounds)
@@ -356,6 +375,7 @@ final class StudioModel {
         guard let layer = activeLayer else { show("Add a layer to draw on."); return false }
         if layer.isLocked { show("“\(layer.name)” is locked."); return false }
         if !layer.isVisible { show("“\(layer.name)” is hidden."); return false }
+        if isMasking { return true }
         // Artwork is drawn in its rest pose; paint on a bent picture would land in the wrong place.
         if !tool.needsRig, !showsRest, let rig = activeRig, !rig.pose(at: Double(currentFrame)).isRest {
             showsRest = true
@@ -367,6 +387,7 @@ final class StudioModel {
 
     var currentPaint: Paint {
         let b = brush
+        if isMasking { return Paint(color: .white, opacity: b.opacity, wetEdge: b.wetEdge, mode: isErasing ? .erase : .paint) }
         let mode: Paint.Mode = isErasing ? .erase : (activeLayer?.alphaLock == true ? .paintInsideAlpha : .paint)
         return Paint(color: color, opacity: b.opacity, wetEdge: b.wetEdge, mode: mode)
     }
@@ -377,14 +398,16 @@ final class StudioModel {
         let before = document
         var after = document
         let drawing: UUID
-        if let e = activeExposure {
+        if isMasking, let mask = activeLayer?.mask {
+            drawing = mask.drawing
+        } else if let e = activeExposure {
             drawing = e.drawing
         } else {
             drawing = UUID()
             after.layers[index].addDrawing(drawing, at: currentFrame, length: newDrawingLength)
         }
         guard let patch = work(drawing) else { canvasChanged(); return }
-        if !isErasing { noteColor() }
+        if !isErasing && !isMasking { noteColor() }
         record(name, before: before, after: after, patches: [patch])
     }
 
@@ -412,8 +435,37 @@ final class StudioModel {
         let space = fillUsesAllLayers ? activeMatrix.inverted() : .identity
         let px = renderer.pixels(seen, frame: currentFrame, background: fillUsesAllLayers, space: space, restingRig: restingRig, effects: false)
         guard let area = FloodFill.mask(pixels: px, width: document.width, height: document.height, x: x, y: y, tolerance: fillTolerance, grow: 1) else { return }
-        let mode: Paint.Mode = layer.alphaLock ? .paintInsideAlpha : .paint
-        paint("Fill") { renderer.fill(mask: area.mask, bounds: area.bounds, drawing: $0, paint: Paint(color: color, opacity: 1, mode: mode)) }
+        let mode: Paint.Mode = layer.alphaLock && !isMasking ? .paintInsideAlpha : .paint
+        paint("Fill") { renderer.fill(mask: area.mask, bounds: area.bounds, drawing: $0, paint: Paint(color: isMasking ? .white : color, opacity: 1, mode: mode)) }
+    }
+
+    // MARK: Masks
+
+    func addMask() {
+        guard let i = activeLayerIndex, document.layers[i].mask == nil else { return }
+        if document.layers[i].isLocked { show("“\(document.layers[i].name)” is locked."); return }
+        edit("Add Mask") { $0.layers[i].mask = LayerMask() }
+        if tool != .eraser { tool = .brush }
+        wantsMask = true
+    }
+
+    func swapMask() {
+        guard let mask = activeLayer?.mask, let patch = renderer.swapMask(mask.drawing) else { return }
+        record("Swap Mask", before: document, after: document, patches: [patch])
+    }
+
+    /// Makes a brush tip from the drawing under the playhead.
+    func tipFromDrawing() {
+        finishSelection()
+        guard !isVector, let d = activeExposure?.drawing, let image = renderer.picture(of: d) else { show("Go to a painted drawing first."); return }
+        useTip(image)
+    }
+
+    func useTip(_ image: CGImage) {
+        do {
+            guard let name = try BrushTips.add(image) else { show("That picture is blank, so it can't be a brush tip."); return }
+            brush.tip = name
+        } catch { show("The brush tip could not be saved: \(error.localizedDescription)") }
     }
 
     func pickColor(at p: CGPoint) {
@@ -431,6 +483,7 @@ final class StudioModel {
 
     func select(_ path: CGPath) {
         guard canPaint(), let e = activeExposure else { return }
+        if isMasking { show("The lasso works on artwork. Leave the mask to use it."); return }
         if isVector { selectShapes(in: path); return }
         guard let bounds = renderer.lift(path, from: e.drawing) else { show("Nothing drawn inside that loop."); return }
         selection = Selection(drawing: e.drawing, layer: activeLayerID, bounds: bounds)
@@ -487,6 +540,8 @@ final class StudioModel {
         if old == .pen { finishPen() }
         if old == .points { deselectShapes() }
         if tool.needsRig || tool == .move { showsRest = false }
+        if tool.needsRig || tool.needsVector || tool == .move || tool == .lasso { wantsMask = false }
+        movesGuides = false
         if tool.needsRig || old.needsRig { canvasChanged() }
         if tool.needsRig && activeRig == nil { tool = .brush; show("Add a rig in the Rig panel first.") }
         if tool.needsVector && !isVector { tool = .brush; show("That tool works on vector layers. Add one in the Layers panel.") }
@@ -837,6 +892,7 @@ final class StudioModel {
     // MARK: Layers
 
     func activate(_ layer: UUID) {
+        if layer != activeLayerID { wantsMask = false }
         guard layer != activeLayerID else { return }
         finishSelection()
         finishPen()
@@ -883,6 +939,10 @@ final class StudioModel {
             copy.exposures[n].id = UUID()
             copy.exposures[n].drawing = new
         }
+        if let mask = copy.mask {
+            copy.mask?.drawing = UUID()
+            renderer.copyDrawing(from: mask.drawing, to: copy.mask!.drawing)
+        }
         edit("Duplicate Layer") {
             for (old, new) in ids { $0.vectors[new] = $0.vectors[old] }
             $0.layers.insert(copy, at: i + 1)
@@ -911,6 +971,8 @@ final class StudioModel {
         guard let i = document.index(of: id) else { return }
         editLive { $0.layers[i].opacity = value }
     }
+
+    func editActive(_ name: String, _ change: (inout AnimLayer) -> Void) { editLayer(activeLayerID, name, change) }
 
     // MARK: Brushes and swatches
 

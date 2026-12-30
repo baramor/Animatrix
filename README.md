@@ -2,12 +2,12 @@
 
 A native 2D animation studio for iPad (iPadOS 17 or later), written in Swift, SwiftUI and Metal.
 
-## What works in this version (0.7)
+## What works in this version (0.8)
 
 This covers phases 1 to 3 of the plan, phase 4 apart from the items listed below, phases 5 and 7, and phase 6 apart from multiple cameras. Everything on screen is meant to do something; there are no placeholder buttons.
 
-- **Drawing:** ten brushes and an eraser with pressure, tilt, grain, wet edges, scatter and stabilization; editable and duplicable brushes; fill, eyedropper, line, rectangle, ellipse; lasso with move, scale, rotate and flip; symmetry and grid.
-- **Layers:** opacity, 12 blend modes, clipping, alpha lock, locking, color labels.
+- **Drawing:** fifteen brushes, including smudge and blur, and an eraser with pressure, tilt, grain, wet edges, scatter and stabilization; editable and duplicable brushes; fill, eyedropper, line, rectangle, ellipse; lasso with move, scale, rotate and flip; symmetry, grid, and one, two and three point perspective guides that strokes can follow; brush tips from photos, files or drawings.
+- **Layers:** opacity, 12 blend modes, clipping, masks, alpha lock, locking, color labels.
 - **Timeline:** holds, drag to move or stretch, add, duplicate, copy and paste, split, retime on ones to fours, linked repeating cycles, playback range, speed, loop, skipped-frame count.
 - **Vector layers:** pressure-sensitive strokes that stay editable, a pen tool, point and handle editing, solid and gradient fills, variable line width, morphs between drawings with easing, conversion to painted layers, and SVG export.
 - **Rigging:** bones in painted or vector drawings, limbs that bend when a hand or foot is dragged, planted feet, turn limits, linked bones, automatic weights with hand painting, several layers on one rig, a person skeleton, ready-made movements, saved poses, and rigs that can be reused in other films.
@@ -18,12 +18,12 @@ This covers phases 1 to 3 of the plan, phase 4 apart from the items listed below
 - **Scenes and storyboard:** films of many scenes with notes, planned lengths, dissolves, fades, wipes and pushes, music under the whole film, full playback, one-file export and a printable PDF.
 - **Effects:** 18 stackable effects for layers and the whole picture, including blur, motion blur that follows movement, glow, bloom, shadows, outlines, color correction, levels, curves, gradient maps, grain, distortion and color removal. All are non-destructive and can be animated, copied and saved as looks.
 - **Onion skin:** separate counts, tints and on/off for previous and next drawings.
-- **Projects:** gallery, autosave, a backup manifest for interrupted saves, undo limited by memory.
-- **Export:** MP4, MOV with transparency, GIF, animated PNG, PNG sequence, single PNG.
+- **Projects:** gallery, autosave, a backup manifest for interrupted saves, undo limited by memory, and a version history with automatic and named versions.
+- **Export:** MP4, MOV with transparency, GIF, animated PNG, PNG sequence, single PNG or JPEG.
 
 ## Not built yet
 
-Tracing painted art into vectors, automatic in-betweens for painted drawings, multiple cameras, sound at other playback speeds, AI tools, layer masks, smudge and blur, perspective guides, custom brush tip images, JPEG export, version history.
+Tracing painted art into vectors, automatic in-betweens for painted drawings, multiple cameras, sound at other playback speeds, AI tools, an asset library.
 
 ## Layout
 

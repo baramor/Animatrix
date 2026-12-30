@@ -17,13 +17,14 @@ extension CanvasUIView {
     /// Returns true if it dealt with the touch.
     func beginVector(at p: CGPoint, _ c: CGPoint, _ t: UITouch) -> Bool {
         let tool = model.tool
-        guard model.isVector, tool != .move, tool != .eyedropper, !tool.needsRig else { return false }
+        guard model.isVector, !model.isMasking, tool != .move, tool != .eyedropper, !tool.needsRig else { return false }
         guard model.canPaint(), !model.leaveMorph() else { return true }
         vectorStart = p
         vectorMoved = false
         let brush = scaledBrush()
         switch tool {
         case .brush:
+            if brush.kind != nil { model.show("Smudge and blur need a painted layer."); return true }
             vectorAction = .stroke
             vectorBrush = brush
             vectorPoints = []
@@ -48,7 +49,7 @@ extension CanvasUIView {
 
     private func addVectorSample(_ t: UITouch) {
         guard let b = vectorBrush else { return }
-        let s = sample(t)
+        let s = guided(sample(t))
         let p = VPoint(x: Double(s.position.x), y: Double(s.position.y), w: 1 - b.pressureSize * (1 - s.pressure))
         guard let last = vectorPoints.last else { vectorPoints = [p]; return }
         let k = 1 - min(max(b.stabilization, 0), 0.97)
@@ -143,6 +144,7 @@ extension CanvasUIView {
             model.editSelected("Move Handle", live: true) { $0.setHandle(i, out: out, dx: x - $0.nodes[i].x, dy: y - $0.nodes[i].y) }
         }
         vectorEnd = c
+        if case .shape(.line, let from) = vectorAction, linesFollowGuides { vectorEnd = guidedEnd(from: from, to: c) }
         return true
     }
 
@@ -156,7 +158,7 @@ extension CanvasUIView {
             if let l = vectorLift, let e = vectorPoints.last, hypot(l.x - e.x, l.y - e.y) > 0.5 { vectorPoints.append(VPoint(x: l.x, y: l.y, w: e.w)) }
             if let b = vectorBrush { model.addShape("Vector Stroke", model.vectorStroke(vectorPoints, brush: b, scale: Double(art.meanScale))) }
         case .shape(let kind, let from):
-            if vectorMoved, let b = vectorBrush { model.addShape("Shape", model.styled(.shape(kind, from: from, to: vectorEnd, even: model.evenShapes), brush: b)) }
+            if vectorMoved, let b = vectorBrush { model.addShape("Shape", model.styled(.shape(kind, from: from, to: vectorEnd, even: model.evenShapes && !(kind == .line && linesFollowGuides)), brush: b)) }
         case .erase: model.endLiveEdit("Erase Shapes")
         case .body: model.endLiveEdit("Move Shape")
         case .node: model.endLiveEdit("Move Point")
@@ -181,6 +183,7 @@ extension CanvasUIView {
     private func clearVector() {
         vectorPoints = []
         vectorLift = nil
+        clearGuide()
         model.renderer.previewShape(nil, layer: model.activeLayerID, matrix: .identity)
         model.canvasChanged()
     }
@@ -196,7 +199,7 @@ extension CanvasUIView {
                 shape = VShape(nodes: vectorPoints.map { VNode(x: $0.x, y: $0.y, w: $0.w) }, stroke: ink, width: b.size, opacity: b.opacity)
             }
         case .shape(let kind, let from):
-            if let b = vectorBrush { shape = model.styled(.shape(kind, from: from, to: vectorEnd, even: model.evenShapes), brush: b) }
+            if let b = vectorBrush { shape = model.styled(.shape(kind, from: from, to: vectorEnd, even: model.evenShapes && !(kind == .line && linesFollowGuides)), brush: b) }
         default: shape = model.penShape
         }
         model.renderer.previewShape(shape, layer: model.activeLayerID, matrix: model.activeMatrix)

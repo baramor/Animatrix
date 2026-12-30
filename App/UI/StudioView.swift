@@ -85,7 +85,7 @@ struct StudioView: View {
         .statusBarHidden(workspace.isFullScreen)
         .persistentSystemOverlays(workspace.isFullScreen ? .hidden : .automatic)
         .sheet(isPresented: $showsExport) { ExportView(model: model, film: film) }
-        .sheet(isPresented: $showsFilm) { FilmSettingsView(model: model) }
+        .sheet(isPresented: $showsFilm) { FilmSettingsView(model: model, film: film) }
         .onChange(of: phase) { _, new in
             guard new != .active else { return }
             film.settle()
@@ -106,6 +106,7 @@ struct StudioView: View {
             .overlay(alignment: .bottom) { VStack(spacing: 8) { RigBar(model: model); VectorBar(model: model); SelectionBar(model: model) }.padding(.bottom, 16) }
             .overlay(alignment: .top) { notice }
             .overlay(alignment: .topLeading) { cameraBadge }
+            .overlay(alignment: .topLeading) { modeBadge }
             .overlay(alignment: .bottomLeading) { if workspace.isFullScreen { fullScreenControls } }
         }
         .clipped()
@@ -146,6 +147,18 @@ struct StudioView: View {
         if model.looksThroughCamera && !workspace.isFullScreen {
             Button { model.looksThroughCamera = false } label: {
                 Label("Leave camera view", systemImage: "video.fill").font(.footnote.weight(.semibold))
+                    .padding(.horizontal, 14).frame(height: 40)
+                    .foregroundStyle(Theme.onAccent).background(Theme.accent, in: RoundedRectangle(cornerRadius: 10))
+            }
+            .buttonStyle(PressStyle()).padding(14)
+        }
+    }
+
+    /// Says where strokes are going when it isn't the artwork.
+    @ViewBuilder private var modeBadge: some View {
+        if !workspace.isFullScreen, !model.looksThroughCamera, model.isMasking || model.movesGuides {
+            Button { if model.movesGuides { model.movesGuides = false } else { model.wantsMask = false } } label: {
+                Label(model.movesGuides ? "Done moving points" : "Leave mask", systemImage: model.movesGuides ? "perspective" : "theatermasks.fill").font(.footnote.weight(.semibold))
                     .padding(.horizontal, 14).frame(height: 40)
                     .foregroundStyle(Theme.onAccent).background(Theme.accent, in: RoundedRectangle(cornerRadius: 10))
             }

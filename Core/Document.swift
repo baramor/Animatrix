@@ -110,9 +110,16 @@ struct AnimLayer: Codable, Hashable, Identifiable {
     var rigBones: [UUID]?
     var weights: [WeightDab]?
     var effects: [Effect]?
+    var mask: LayerMask?
 
     enum Kind: String, Codable { case vector }
     var isVector: Bool { kind == .vector }
+}
+
+/// Hides part of a layer without erasing it. Paint in the mask's drawing is what's hidden.
+struct LayerMask: Codable, Hashable {
+    var drawing = UUID()
+    var isOn = true
 }
 
 struct FrameRange: Codable, Hashable {
@@ -138,6 +145,7 @@ struct AnimDocument: Codable, Hashable, Identifiable {
     var rigs: [Rig]?
     /// Applied to the finished picture, after the camera.
     var pictureEffects: [Effect]?
+    var perspective: PerspectiveGuide?
     /// When true the film is only as long as its drawings, however long the sound is.
     var ignoresAudioLength: Bool?
     var created = Date()
@@ -146,7 +154,7 @@ struct AnimDocument: Codable, Hashable, Identifiable {
     var vectors: [UUID: VectorArt] = [:]
 
     enum CodingKeys: String, CodingKey {
-        case formatVersion, id, name, width, height, fps, background, transparentBackground, layers, playbackRange, camera, audio, rigs, pictureEffects, ignoresAudioLength, created, modified
+        case formatVersion, id, name, width, height, fps, background, transparentBackground, layers, playbackRange, camera, audio, rigs, pictureEffects, perspective, ignoresAudioLength, created, modified
     }
 
     static let frameRates = [12, 15, 24, 25, 30, 48, 60]
@@ -176,7 +184,7 @@ struct AnimDocument: Codable, Hashable, Identifiable {
     var audioTracks: [AudioTrack] { audio ?? [] }
     var audioFiles: Set<String> { Set(audioTracks.flatMap { $0.clips.map(\.file) }) }
 
-    var drawingIDs: Set<UUID> { Set(layers.flatMap { $0.exposures.map(\.drawing) + Array(($0.mouths ?? [:]).values) }) }
+    var drawingIDs: Set<UUID> { Set(layers.flatMap { $0.exposures.map(\.drawing) + Array(($0.mouths ?? [:]).values) + ($0.mask.map { [$0.drawing] } ?? []) }) }
 
     func index(of layer: UUID) -> Int? { layers.firstIndex { $0.id == layer } }
 

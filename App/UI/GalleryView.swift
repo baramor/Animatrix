@@ -55,7 +55,7 @@ struct GalleryView: View {
         }
         .alert("Delete Film?", isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } }, presenting: deleting) { film in
             Button("Cancel", role: .cancel) {}
-            Button("Delete", role: .destructive) { attempt { try store.delete(film.id) } }
+            Button("Delete", role: .destructive) { attempt { try store.deleteFilm(film.id) } }
         } message: { Text("“\($0.name)” and all its drawings will be deleted. This can't be undone.") }
         .alert("Something Went Wrong", isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) {
             Button("OK") {}

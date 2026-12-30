@@ -24,19 +24,66 @@ final class FilmModel {
 
     init(_ id: UUID, store: ProjectStore) throws {
         self.store = store
+        let (film, opened, warning) = try Self.openFilm(id, store)
+        self.film = film
+        studio = opened
+        watch()
+        if let warning { studio.show(warning) }
+        lastVersion = store.versions(of: id).first?.date ?? .distantPast
+        // Undo doesn't reach back past opening the film, so this is a good moment to keep a copy.
+        keepVersion(every: 10)
+    }
+
+    private static func openFilm(_ id: UUID, _ store: ProjectStore) throws -> (Film, StudioModel, String?) {
         let (film, isRecovered) = try store.loadFilm(id)
         // Nothing can undo yet, so this is the moment to clear out what was deleted.
         if !isRecovered { store.removeUnusedScenes(film) }
-        self.film = film
         var opened: StudioModel?, failure: Error?
         // One damaged scene must not lock away the others.
         for scene in film.scenes where opened == nil {
-            do { opened = try Self.load(scene.id, film, store) } catch { failure = failure ?? error }
+            do { opened = try load(scene.id, film, store) } catch { failure = failure ?? error }
         }
         guard let opened else { throw failure ?? ProjectStore.StoreError.unreadable(film.name) }
-        studio = opened
-        watch()
-        if let failure { studio.show(failure.localizedDescription) } else if isRecovered { studio.show("The scene list was damaged, so it was rebuilt. Check the order of your scenes.") }
+        return (film, opened, failure?.localizedDescription ?? (isRecovered ? "The scene list was damaged, so it was rebuilt. Check the order of your scenes." : nil))
+    }
+
+    // MARK: Versions
+
+    @ObservationIgnored private var lastVersion = Date.distantPast
+
+    /// Keeps a copy if the film changed and it has been a while.
+    private func keepVersion(every minutes: Double) {
+        guard film.modified > lastVersion, Date().timeIntervalSince(lastVersion) > minutes * 60 else { return }
+        // Failing here must not get in the way of drawing; it is tried again later.
+        if (try? store.saveVersion(of: film.id)) != nil { lastVersion = Date() }
+    }
+
+    func saveVersion(_ name: String) {
+        guard settle() else { return }
+        do { lastVersion = try store.saveVersion(of: film.id, name: name).date } catch { problem = "The version could not be saved: \(error.localizedDescription)" }
+    }
+
+    func copyVersion(_ v: FilmVersion) {
+        do {
+            try store.copyVersion(v, of: film.id)
+            studio.show("The copy is in your gallery.")
+        } catch { problem = error.localizedDescription }
+    }
+
+    func restore(_ v: FilmVersion) {
+        guard settle() else { return }
+        do {
+            try store.restoreVersion(v.id, of: film.id)
+            let (old, opened, warning) = try Self.openFilm(film.id, store)
+            studio.onSave = nil
+            studio.soundPlayer.shutDown()
+            film = old
+            studio = opened
+            watch()
+            (past, future, lastEdit, canUndo, canRedo) = ([], [], nil, false, false)
+            pictures += 1
+            studio.show(warning ?? "Back to \(v.date.formatted(date: .abbreviated, time: .shortened)).")
+        } catch { say("Could not go back: \(error.localizedDescription)") }
     }
 
     private static func load(_ scene: UUID, _ film: Film, _ store: ProjectStore) throws -> StudioModel {
@@ -62,7 +109,7 @@ final class FilmModel {
         film.modified = Date()
         if let i = film.index(of: current) { film.scenes[i].frames = studio.document.frameCount }
         pictures += 1
-        save()
+        if save() { keepVersion(every: 20) }
     }
 
     // MARK: Moving between scenes

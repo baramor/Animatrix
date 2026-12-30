@@ -339,6 +339,125 @@ enum SelfTest {
                 e.soundPlayer.shutDown()
             }
 
+            // Smudge, blur, picture tips, masks, guides and versions, on a red square again.
+            do {
+                let tools = AnimDocument.new(name: "Tools", width: 600, height: 400, fps: 12)
+                try store.save(tools, changed: [:], codecTag: 1)
+                let f = try FilmModel(tools.id, store: store)
+                let t = f.studio, r = t.renderer
+                func region(_ x: Range<Int>, _ y: Range<Int>) -> [UInt8] {
+                    var m = [UInt8](repeating: 0, count: 600 * 400)
+                    for b in y { for a in x { m[b * 600 + a] = 255 } }
+                    return m
+                }
+                func box(_ x: Range<Int>, _ y: Range<Int>, _ color: RGBA) {
+                    t.paint("Box") { r.fill(mask: region(x, y), bounds: CGRect(x: x.lowerBound, y: y.lowerBound, width: x.count, height: y.count), drawing: $0, paint: Paint(color: color, opacity: 1, mode: .paint)) }
+                }
+                func look(_ frame: Int = 0) -> (Int, Int) -> [Int] {
+                    let all = r.pixels(t.document, frame: frame)
+                    return { x, y in (0..<4).map { Int(all[(y * 600 + x) * 4 + $0]) } }
+                }
+                let red = RGBA(r: 1, g: 0, b: 0), white = [255, 255, 255, 255], full = [255, 0, 0, 255]
+                func rub(_ preset: Int, from: CGPoint, to: CGPoint, size: Double, symmetry: Symmetry = .off, keepsAlpha: Bool = false) {
+                    var b = Brush.presets[preset]
+                    b.size = size
+                    var builder = StrokeBuilder(brush: b)
+                    var stamps = builder.add(StrokeSample(position: from))
+                    for i in 1...30 { let k = Double(i) / 30; stamps += builder.add(StrokeSample(position: CGPoint(x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k))) }
+                    stamps += builder.finish()
+                    guard let d = t.paintTarget else { return }
+                    r.beginSmear(on: d, layer: t.activeLayerID, isMask: t.isMasking)
+                    let all = stamps.flatMap { symmetry.mirrored($0, width: 600, height: 400) }
+                    r.smear(all, sides: all.count / max(1, stamps.count), brush: b, keepsAlpha: keepsAlpha)
+                    t.paint("Rub") { r.commitSmear(to: $0) }
+                }
+                box(200..<300, 150..<250, red)
+                rub(10, from: CGPoint(x: 270, y: 200), to: CGPoint(x: 330, y: 200), size: 50)
+                var at = look()
+                check("smudge drags paint along", at(312, 200)[1] < 150 && at(312, 120) == white && at(250, 200) == full, "\(at(312, 200))")
+                t.undo()
+                at = look()
+                check("smudge undoes", at(312, 200) == white && at(299, 200) == full)
+                rub(10, from: CGPoint(x: 270, y: 200), to: CGPoint(x: 330, y: 200), size: 50, symmetry: .vertical)
+                at = look()
+                check("smudge follows symmetry", at(312, 200)[1] < 150 && at(188, 200) == white && at(287, 200)[1] > -1, "\(at(312, 200))")
+                t.undo()
+                rub(10, from: CGPoint(x: 330, y: 200), to: CGPoint(x: 270, y: 200), size: 50, keepsAlpha: true)
+                at = look()
+                check("smudge respects locked transparency", at(290, 200) == full && at(310, 200) == white, "\(at(290, 200))")
+                rub(11, from: CGPoint(x: 200, y: 160), to: CGPoint(x: 200, y: 240), size: 60)
+                at = look()
+                check("blur softens a line", at(196, 200)[1] < 245 && at(204, 200)[1] > 8 && at(250, 200) == full, "\(at(196, 200)) \(at(204, 200))")
+                t.undo()
+                t.color = RGBA(r: 0, g: 0, b: 1)
+                r.beginStroke()
+                r.add([Stamp(x: 100, y: 100, size: 100, angle: 0, flow: 1)], brush: Brush.presets[14])
+                t.paint("Leaf") { r.commitStroke(to: $0, paint: Paint(color: t.color, opacity: 1, mode: .paint)) }
+                at = look()
+                check("picture tip prints its shape", at(100, 112)[0] < 8 && at(100, 140) == white && at(100, 100)[0] > 100, "\(at(100, 112)) \(at(100, 100))")
+                t.undo()
+                let tip = r.picture(of: t.activeExposure!.drawing).flatMap { try? BrushTips.add($0) }
+                check("a drawing makes a tip", tip.flatMap { $0.flatMap { BrushTips.cover($0) } }?[128 * 256 + 128] == 255)
+                if let tip, let tip { BrushTips.delete(tip) }
+
+                // Masks: hide the left half.
+                t.addMask()
+                check("mask starts clear", t.isMasking && look()(220, 200) == full)
+                box(150..<250, 100..<300, .white)
+                at = look()
+                check("mask hides", at(220, 200) == white && at(280, 200) == full && r.isEmpty(t.activeExposure!.drawing) == false)
+                let shown = r.composite(t.document, frame: 0, editingMask: t.activeLayerID, wait: true)
+                var px = [UInt8](repeating: 0, count: 4)
+                shown.getBytes(&px, bytesPerRow: 2400, from: MTLRegionMake2D(220, 200, 1, 1), mipmapLevel: 0)
+                check("mask shows red while painting", px[0] > 240 && px[1] < 200, "\(px)")
+                // What's on screen while painting the mask must match what's kept.
+                r.beginStroke()
+                r.add([Stamp(x: 280, y: 200, size: 30, angle: 0, flow: 1)], brush: Brush.presets[1])
+                r.previewStroke(on: t.paintTarget, layer: t.activeLayerID, isMask: true, paint: t.currentPaint)
+                let live = look()(280, 200)
+                t.paint("Dab") { r.commitStroke(to: $0, paint: t.currentPaint) }
+                check("mask preview matches", live == white && look()(280, 200) == white, "\(live)")
+                t.undo()
+                t.swapMask()
+                at = look()
+                check("mask swaps", at(220, 200) == full && at(280, 200) == white)
+                t.undo()
+                t.editActive("Off") { $0.mask?.isOn = false }
+                check("mask switches off", look()(220, 200) == full)
+                t.undo()
+                t.editActive("Outline") { $0.effects = [Effect(.outline, ["width": 10], colors: [.black])] }
+                at = look()
+                check("mask covers effects", at(305, 200)[0] < 10 && at(195, 200) == white, "\(at(305, 200)) \(at(195, 200))")
+                t.undo()
+                // A clipped layer follows its base's mask.
+                t.addLayer()
+                box(200..<300, 150..<250, RGBA(r: 0, g: 1, b: 0))
+                t.editActive("Clip") { $0.isClipped = true }
+                at = look()
+                check("clipped layers follow the mask", at(220, 200) == white && at(280, 200) == [0, 255, 0, 255], "\(at(220, 200)) \(at(280, 200))")
+                t.deleteLayer(t.activeLayerID)
+                t.activate(t.document.layers[0].id)
+                // A moved layer takes its mask along.
+                t.go(to: 0)
+                t.toggleKey()
+                t.setPose { $0.x += 100 }
+                t.endLiveEdit("Move")
+                at = look()
+                check("mask moves with its layer", at(320, 200) == white && at(380, 200) == full && at(280, 200) == white, "\(at(320, 200)) \(at(380, 200))")
+                t.edit("Guide") { $0.perspective = .make(2, width: 600, height: 400) }
+                let saved = r.pixels(t.document, frame: 0)
+                f.saveVersion("Good")
+                check("version is kept", f.problem == nil && store.versions(of: tools.id).first?.name == "Good")
+                t.duplicateLayer(t.activeLayerID)
+                check("duplicate has its own mask", t.activeLayer?.mask != nil && t.activeLayer?.mask?.drawing != t.document.layers[0].mask?.drawing && !r.isEmpty(t.activeLayer!.mask!.drawing))
+                t.deleteLayer(t.document.layers[0].id)
+                t.editActive("Lose") { $0.mask = nil }
+                box(0..<600, 0..<400, .black)
+                f.restore(store.versions(of: tools.id).first { $0.name == "Good" }!)
+                check("going back brings everything", f.studio !== t && f.studio.renderer.pixels(f.studio.document, frame: 0) == saved && f.studio.document.perspective?.points.count == 2)
+                _ = f.close()
+            }
+
             // Sound: two seconds of voice, resampled on the way in.
             await m.importSound(try voice(), name: "Voice", at: 0)
             check("sound imports", abs((m.selectedClip?.duration ?? 0) - 2) < 0.01 && m.document.frameCount == 24, "\(m.selectedClip?.duration ?? 0) s, \(m.document.frameCount) frames")
@@ -465,11 +584,11 @@ enum SelfTest {
                             check("mp4 sound is audible", peak > 0.4 && peak < 0.8, "\(peak)")
                         }
                         check("export \(format.rawValue)", abs(seconds - Double(expected) / 12) < 0.02 && size == CGSize(width: 300, height: 200), "\(seconds) s, \(size)")
-                    case .gif, .apng, .still:
+                    case .gif, .apng, .still, .jpeg:
                         let source = CGImageSourceCreateWithURL(url as CFURL, nil)
                         let count = source.map { CGImageSourceGetCount($0) } ?? 0
                         let image = source.flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
-                        check("export \(format.rawValue)", count == (format == .still ? 1 : expected) && image?.width == 300, "\(count) frames, \(url.lastPathComponent)")
+                        check("export \(format.rawValue)", count == (format.isOneFrame ? 1 : expected) && image?.width == 300, "\(count) frames, \(url.lastPathComponent)")
                     case .svg:
                         let text = try String(contentsOf: url, encoding: .utf8)
                         check("export svg", text.contains("<path"), "\(text.count) characters")

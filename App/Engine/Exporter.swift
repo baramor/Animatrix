@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 struct ExportOptions {
     enum Format: String, CaseIterable, Identifiable {
-        case mp4, mov, gif, apng, sequence, still, svg
+        case mp4, mov, gif, apng, sequence, still, jpeg, svg
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -14,13 +14,14 @@ struct ExportOptions {
             case .apng: return "Animated PNG"
             case .sequence: return "PNG sequence"
             case .still: return "PNG of this frame"
+            case .jpeg: return "JPEG of this frame"
             case .svg: return "SVG of this frame, vector layers only"
             }
         }
-        /// MP4 has no alpha channel; the MOV option exists for it.
-        var allowsTransparency: Bool { self != .mp4 }
+        /// MP4 and JPEG have no alpha channel.
+        var allowsTransparency: Bool { self != .mp4 && self != .jpeg }
         var hasSound: Bool { self == .mp4 || self == .mov }
-        var isOneFrame: Bool { self == .still || self == .svg }
+        var isOneFrame: Bool { self == .still || self == .jpeg || self == .svg }
     }
     var format: Format = .mp4
     var scale = 1.0
@@ -79,6 +80,10 @@ struct Exporter {
                 let url = base.appendingPathExtension("png")
                 try writePNG(try await image(frames[0]), url)
                 return url
+            case .jpeg:
+                let url = base.appendingPathExtension("jpg")
+                try write(try await image(frames[0]), url, .jpeg, [kCGImageDestinationLossyCompressionQuality: 0.92])
+                return url
             case .svg:
                 let url = base.appendingPathExtension("svg")
                 try SVG.export(document, frame: currentFrame, background: !isTransparent).write(to: url, atomically: true, encoding: .utf8)
@@ -128,10 +133,11 @@ struct Exporter {
         return small
     }
 
-    private func writePNG(_ image: CGImage, _ url: URL) throws {
-        guard let d = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else { throw ExportError.failed("The PNG file could not be created.") }
-        CGImageDestinationAddImage(d, image, nil)
-        guard CGImageDestinationFinalize(d) else { throw ExportError.failed("The PNG file could not be written.") }
+    private func writePNG(_ image: CGImage, _ url: URL) throws { try write(image, url, .png) }
+    private func write(_ image: CGImage, _ url: URL, _ type: UTType, _ options: [CFString: Any] = [:]) throws {
+        guard let d = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else { throw ExportError.failed("The picture could not be created.") }
+        CGImageDestinationAddImage(d, image, options as CFDictionary)
+        guard CGImageDestinationFinalize(d) else { throw ExportError.failed("The picture could not be written.") }
     }
 
     private func animated(_ frames: [Int], _ url: URL, _ type: UTType, _ progress: (Double) -> Void) async throws -> URL {

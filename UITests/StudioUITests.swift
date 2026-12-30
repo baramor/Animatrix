@@ -149,6 +149,46 @@ final class StudioUITests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
+    func testMaskAndTools() {
+        app.buttons["Add Mask"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Leave mask"].waitForExistence(timeout: 5), "strokes now go to the mask")
+        app.buttons["Brushes"].firstMatch.tap()
+        app.buttons["Technical Pen"].firstMatch.tap()
+        app.otherElements["Size"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        at(0.38, 0.22).press(forDuration: 0.05, thenDragTo: at(0.56, 0.24))
+        shot("mask_paint")
+        app.buttons["Leave mask"].tap()
+        app.buttons["Undo"].firstMatch.tap()
+        app.buttons["Close Layers"].firstMatch.tap()
+        app.buttons["Smudge"].firstMatch.tap()
+        at(0.47, 0.24).press(forDuration: 0.05, thenDragTo: at(0.36, 0.42))
+        shot("smudge")
+        app.buttons["Leaves"].firstMatch.tap()
+        at(0.3, 0.55).press(forDuration: 0.05, thenDragTo: at(0.65, 0.5))
+        shot("leaves")
+        app.buttons["Brushes"].firstMatch.tap()
+        app.buttons["Guides and Input"].firstMatch.tap()
+        app.buttons["Perspective"].firstMatch.tap()
+        app.buttons["2 points"].firstMatch.tap()
+        app.buttons["Line"].firstMatch.tap()
+        at(0.45, 0.5).press(forDuration: 0.05, thenDragTo: at(0.6, 0.42))
+        at(0.45, 0.5).press(forDuration: 0.05, thenDragTo: at(0.46, 0.25))
+        shot("perspective")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Bouncing ball'")).firstMatch.tap()
+        app.buttons["Version History"].firstMatch.tap()
+        app.buttons["Save a Version Now"].firstMatch.tap()
+        let field = app.alerts.textFields.firstMatch
+        if field.waitForExistence(timeout: 5) { field.typeText("Rough cut") }
+        app.alerts.buttons["Save"].tap()
+        XCTAssertTrue(app.staticTexts["Rough cut"].waitForExistence(timeout: 5), "the version is listed")
+        shot("versions")
+        app.buttons["Version options"].firstMatch.tap()
+        app.buttons["Go Back to This"].tap()
+        app.alerts.buttons["Go Back"].tap()
+        XCTAssertTrue(app.buttons["Play"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
     func testScenesAndStoryboard() {
         app.buttons["Storyboard"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Add Scene"].firstMatch.waitForExistence(timeout: 10))

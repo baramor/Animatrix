@@ -2,6 +2,7 @@ import SwiftUI
 
 struct FilmSettingsView: View {
     let model: StudioModel
+    let film: FilmModel
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
 
@@ -21,6 +22,7 @@ struct FilmSettingsView: View {
                 if model.hasSound {
                     Toggle("Film lasts as long as its sound", isOn: Binding { model.document.ignoresAudioLength != true } set: { v in model.edit("Film Length") { $0.ignoresAudioLength = v ? nil : true } })
                 }
+                NavigationLink { VersionsView(film: film) { dismiss() } } label: { Label("Version History", systemImage: "clock.arrow.circlepath") }
                 LabeledContent("Canvas", value: "\(model.document.width) × \(model.document.height) px")
                 LabeledContent("Scene length", value: String(format: "%d frames, %.1f seconds", model.document.frameCount, Double(model.document.frameCount) / Double(model.document.fps)))
             }

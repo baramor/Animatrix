@@ -782,3 +782,72 @@ final class FilmTests: XCTestCase {
         XCTAssertEqual(store.films().count, 2)
     }
 }
+
+final class ToolTests: XCTestCase {
+    func testPerspectiveSnapping() {
+        let g = PerspectiveGuide.make(1, width: 1000, height: 1000), a = PerspectiveGuide.Point(x: 100, y: 900)
+        func snap(_ x: Double, _ y: Double) -> PerspectiveGuide.Point { PerspectiveGuide.project(.init(x: x, y: y), from: a, along: g.direction(from: a, toward: .init(x: x, y: y))!) }
+        XCTAssertEqual(snap(300, 905).y, 900, accuracy: 1e-9)
+        XCTAssertEqual(snap(104, 700).x, 100, accuracy: 1e-9)
+        let p = snap(300, 690)
+        // On the line to the vanishing point at (500, 450).
+        XCTAssertEqual((p.y - 900) / (p.x - 100), (450 - 900) / 400.0, accuracy: 1e-9)
+        XCTAssertEqual(PerspectiveGuide.make(3, width: 10, height: 10).directions(x: 0, y: 0).count, 3)
+    }
+    func testGuideLinesStayOnThePage() {
+        for n in 1...3 {
+            let l = PerspectiveGuide.make(n, width: 800, height: 600).lines(width: 800, height: 600)
+            XCTAssertGreaterThan(l.count, 15)
+            for (a, b) in l { for p in [a, b] { XCTAssert(p.x > -0.01 && p.x < 800.01 && p.y > -0.01 && p.y < 600.01, "\(n): \(p)") } }
+        }
+    }
+    func testTipsFromPictures() {
+        // A dark square off to one side on off-white paper.
+        var px = [UInt8](repeating: 245, count: 100 * 60 * 4)
+        for i in 0..<6000 { px[i * 4 + 3] = 255 }
+        for y in 10..<30 { for x in 60..<80 { for c in 0..<3 { px[(y * 100 + x) * 4 + c] = 20 } } }
+        let t = BrushTip.make(rgba: px, width: 100, height: 60)!
+        XCTAssertEqual(t[128 * 256 + 128], 255); XCTAssertEqual(t[0], 0)
+        XCTAssertGreaterThan(t.filter { $0 > 200 }.count, 55_000, "it fills the tip")
+        XCTAssertNil(BrushTip.make(rgba: [UInt8](repeating: 255, count: 400), width: 10, height: 10), "blank paper")
+        // With transparency, color doesn't matter.
+        var cut = [UInt8](repeating: 0, count: 400)
+        for c in 0..<4 { cut[(5 * 10 + 5) * 4 + c] = 255 }
+        XCTAssertEqual(BrushTip.make(rgba: cut, width: 10, height: 10)?[128 * 256 + 128], 255)
+        for n in BrushTip.builtIn { XCTAssertGreaterThan(BrushTip.builtIn(n)!.filter { $0 > 100 }.count, 3000, n) }
+    }
+    func testOldBrushesStillLoad() throws {
+        var o = try JSONSerialization.jsonObject(with: JSONEncoder().encode(Brush.presets[1])) as! [String: Any]
+        o["kind"] = nil; o["tip"] = nil
+        XCTAssertEqual(try JSONDecoder().decode(Brush.self, from: JSONSerialization.data(withJSONObject: o)), Brush.presets[1])
+        XCTAssertEqual(Set(Brush.presets.map(\.id)).count, Brush.presets.count)
+    }
+    func testVersions() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root)
+        var doc = AnimDocument.new(name: "One", width: 50, height: 50, fps: 12)
+        doc.layers[0].mask = LayerMask()
+        let art = doc.layers[0].exposures[0].drawing, mask = doc.layers[0].mask!.drawing
+        let a: TileMap = [TileKey(x: 0, y: 0): Data([1])], b: TileMap = [TileKey(x: 0, y: 0): Data([2])]
+        try store.save(doc, changed: [art: a, mask: b], codecTag: 0)
+        XCTAssertEqual(try store.load(doc.id, codecTag: 0).tiles[mask], b, "masks load with the film")
+        try store.saveFilm(try store.loadFilm(doc.id).film)
+        let v = try store.saveVersion(of: doc.id, name: "First")
+        try store.save(doc, changed: [art: b], codecTag: 0)
+        XCTAssertEqual(try store.load(doc.id, codecTag: 0).tiles[art], b)
+        let copy = try store.copyVersion(v, of: doc.id)
+        XCTAssertEqual(try store.load(copy, codecTag: 0).tiles[art], a)
+        XCTAssertEqual(store.films().count, 2)
+        try store.restoreVersion(v.id, of: doc.id)
+        XCTAssertEqual(try store.load(doc.id, codecTag: 0).tiles[art], a)
+        XCTAssertEqual(store.versions(of: doc.id).map(\.name), ["Before going back", "First"])
+        try store.restoreVersion(store.versions(of: doc.id)[0].id, of: doc.id)
+        XCTAssertEqual(try store.load(doc.id, codecTag: 0).tiles[art], b, "going back can be undone")
+        for _ in 0..<15 { try store.saveVersion(of: doc.id) }
+        XCTAssertEqual(store.versions(of: doc.id).filter { $0.name == nil }.count, 12)
+        XCTAssertEqual(store.versions(of: doc.id).filter { $0.name != nil }.count, 3, "named ones stay")
+        try store.deleteFilm(doc.id)
+        XCTAssertEqual(store.versions(of: doc.id).count, 0); XCTAssertEqual(store.films().count, 1)
+    }
+}

@@ -48,13 +48,23 @@ static float valueNoise(float2 p) {
                mix(hash21(i + float2(0, 1)), hash21(i + float2(1, 1)), f.x), f.y);
 }
 
-fragment float4 stampFragment(StampOut in [[stage_in]], constant BrushUniforms &u [[buffer(1)]]) {
+/// Coverage of a round tip. At least one pixel of falloff keeps hard brushes smooth.
+static float roundCover(float2 local, float radius, float hardness, float roundness) {
+    float d = length(float2(local.x, local.y / max(roundness, 0.05)));
+    float r = max(radius, 0.3), inner = min(r * hardness, r - 0.5);
+    return 1 - smoothstep(inner, max(r + 0.5, inner + 0.5), d);
+}
+/// Coverage of a tip made from a picture.
+static float tipCover(texture2d<float, access::sample> tip, float2 local, float radius, float roundness) {
+    constexpr sampler smooth(filter::linear, mip_filter::linear, address::clamp_to_zero);
+    float2 uv = float2(local.x, local.y / max(roundness, 0.05)) / (2 * max(radius, 0.3)) + 0.5;
+    if (any(uv < 0) || any(uv > 1)) { return 0; }
+    return tip.sample(smooth, uv, level(max(0.0, log2(float(tip.get_width()) / max(2 * radius, 1.0))))).r;
+}
+
+fragment float4 stampFragment(StampOut in [[stage_in]], constant BrushUniforms &u [[buffer(1)]], texture2d<float, access::sample> tip [[texture(0)]]) {
     if (u.pixel > 0.5) { return float4(1.0); }
-    float d = length(float2(in.local.x, in.local.y / max(u.roundness, 0.05)));
-    float r = max(in.radius, 0.3);
-    // At least one pixel of falloff keeps hard brushes smooth.
-    float inner = min(r * u.hardness, r - 0.5);
-    float a = 1 - smoothstep(inner, max(r + 0.5, inner + 0.5), d);
+    float a = u.pad > 0.5 ? tipCover(tip, in.local, in.radius, u.roundness) : roundCover(in.local, in.radius, u.hardness, u.roundness);
     if (u.grain > 0) {
         // Paper tooth is fixed to the canvas, so it stays put as the brush moves.
         float2 p = in.position.xy / max(u.grainScale, 0.25);
@@ -482,4 +492,57 @@ kernel void applyEffect(texture2d<float, access::sample> t [[texture(0)]], textu
         default: break;
     }
     out.write(r, at);
+}
+
+// MARK: Smudge and blur
+
+struct SmearUniforms {
+    float4 place;                                          // x, y, size, angle
+    float4 move;                                           // dx, dy since the last stamp, strength, 1 to blur
+    float4 shape;                                          // hardness, roundness, keep alpha, has a tip
+    float4 region;                                         // top-left corner of the area worked on
+};
+
+kernel void smearStamp(texture2d<float, access::sample> before [[texture(0)]], texture2d<float, access::write> out [[texture(1)]],
+                       texture2d<float, access::sample> tip [[texture(2)]], constant SmearUniforms &u [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
+    if (at.x >= uint(u.region.z) || at.y >= uint(u.region.w)) { return; }
+    constexpr sampler edge(filter::linear, address::clamp_to_edge);
+    uint2 q = at + uint2(u.region.xy);
+    float2 size = float2(before.get_width(), before.get_height()), p = float2(q) + 0.5, d = p - u.place.xy;
+    float c = cos(u.place.w), s = sin(u.place.w), r = max(u.place.z * 0.5, 0.5);
+    float2 local = float2(d.x * c + d.y * s, -d.x * s + d.y * c);
+    float a = u.shape.w > 0.5 ? tipCover(tip, local, r, u.shape.y) : roundCover(local, r, u.shape.x, u.shape.y);
+    float4 old = before.read(q);
+    if (a <= 0) { return; }
+    float4 new_ = float4(0);
+    if (u.move.w < 0.5) {
+        new_ = before.sample(edge, (p - u.move.xy) / size, level(0));
+    } else {
+        float step = clamp(u.place.z * 0.05, 1.0, 8.0), total = 0;
+        for (int j = -2; j <= 2; j++) {
+            for (int i = -2; i <= 2; i++) {
+                float w = exp(-float(i * i + j * j) / 3.0);
+                new_ += before.sample(edge, (p + float2(i, j) * step) / size, level(0)) * w;
+                total += w;
+            }
+        }
+        new_ /= total;
+    }
+    float4 made = mix(old, new_, a * u.move.z);
+    if (u.shape.z > 0.5) { made = made.a > 0 ? float4(saturate(made.rgb / made.a) * old.a, old.a) : old; }
+    out.write(made, q);
+}
+
+// MARK: Masks
+
+/// Puts a layer in place on the page with the masked part taken out.
+kernel void maskLayer(texture2d<float, access::sample> layer [[texture(0)]], texture2d<float, access::sample> mask [[texture(1)]],
+                      texture2d<float, access::write> out [[texture(2)]], constant LayerUniforms &u [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
+    if (at.x >= out.get_width() || at.y >= out.get_height()) { return; }
+    out.write(sampleLayer(layer, at, u.axes, u.origin) * (1 - sampleLayer(mask, at, u.clipAxes, u.clipOrigin).a), at);
+}
+
+kernel void swapMask(texture2d<float, access::read> mask [[texture(0)]], texture2d<float, access::write> out [[texture(1)]], uint2 at [[thread_position_in_grid]]) {
+    if (at.x >= out.get_width() || at.y >= out.get_height()) { return; }
+    out.write(float4(1 - mask.read(at).a), at);
 }

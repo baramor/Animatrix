@@ -23,6 +23,7 @@ private struct LayerUniforms {
     var clipped: Int32 = 0
     var pad: Int32 = 0
 }
+private struct SmearUniforms { var place: SIMD4<Float>, move: SIMD4<Float>, shape: SIMD4<Float>, region: SIMD4<Float> }
 private struct CameraUniforms { var axes: SIMD4<Float>, origin: SIMD4<Float> }
 private struct PlaceUniforms {
     var xAxis: SIMD4<Float>, yAxis: SIMD4<Float>, origin: SIMD4<Float>, canvas: SIMD4<Float>
@@ -87,6 +88,11 @@ final class Renderer {
     private let effectPipelines: EffectPipelines
     private let pool: TexturePool
     private let liftPipeline: MTLComputePipelineState
+    private let smearPipeline: MTLComputePipelineState
+    private let maskPipeline: MTLComputePipelineState
+    private let swapPipeline: MTLComputePipelineState
+    private var tips: [String: MTLTexture] = [:]
+    private let noTip: MTLTexture
 
     private struct Cached { var texture: MTLTexture; var used: Int }
     private var cache: [UUID: Cached] = [:]
@@ -100,6 +106,10 @@ final class Renderer {
     /// Stands in for the active drawing while a stroke or transform is under way.
     private let live: MTLTexture
     private var liveLayer: UUID?
+    /// Set instead when the live picture is a layer's mask.
+    private var liveMask: UUID?
+    /// Last smudge stamp on each side of the symmetry.
+    private var smearFrom: [Stamp] = []
     private var lifted: MTLTexture?
     private var liftedRest: MTLTexture?
     private let zeroTile = [UInt8](repeating: 0, count: TileGrid.side * TileGrid.side * 4)
@@ -161,6 +171,12 @@ final class Renderer {
         pool = TexturePool(device)
         compositePipeline = try device.makeComputePipelineState(function: function("compositeLayer"))
         liftPipeline = try device.makeComputePipelineState(function: function("liftSelection"))
+
+        smearPipeline = try device.makeComputePipelineState(function: function("smearStamp"))
+        maskPipeline = try device.makeComputePipelineState(function: function("maskLayer"))
+        swapPipeline = try device.makeComputePipelineState(function: function("swapMask"))
+        guard let blank = Renderer.makeTexture(device, 1, 1, .r8Unorm) else { throw SetupError.unavailable("not enough memory") }
+        noTip = blank
 
         func texture(_ format: MTLPixelFormat) throws -> MTLTexture {
             guard let t = Renderer.makeTexture(device, width, height, format) else { throw SetupError.unavailable("not enough memory") }
@@ -310,6 +326,8 @@ final class Renderer {
         guard let buffer = data.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { return }
         var u = BrushUniforms(canvas: SIMD2(Float(width), Float(height)), hardness: Float(brush.hardness), roundness: Float(brush.roundness),
                               grain: Float(brush.grain), grainScale: Float(brush.grainScale), pixel: brush.isPixel ? 1 : 0)
+        let tip = tipTexture(brush.tip)
+        if tip != nil { u.pad = 1 }
         let pass = MTLRenderPassDescriptor()
         keep(pass, strokeMask)
         run { commands in
@@ -318,22 +336,135 @@ final class Renderer {
             e.setVertexBuffer(buffer, offset: 0, index: 0)
             e.setVertexBytes(&u, length: MemoryLayout<BrushUniforms>.stride, index: 1)
             e.setFragmentBytes(&u, length: MemoryLayout<BrushUniforms>.stride, index: 1)
+            e.setFragmentTexture(tip ?? noTip, index: 0)
             e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: stamps.count)
             e.endEncoding()
         }
     }
 
     /// Shows the unfinished stroke on its layer without touching the drawing.
-    func previewStroke(on drawing: UUID?, layer: UUID, paint: Paint) {
+    func previewStroke(on drawing: UUID?, layer: UUID, isMask: Bool = false, paint: Paint) {
         let base = drawing.flatMap { texture(for: $0) }
         run { commands in
             fill(live, from: base, commands)
             encode(paint, mask: strokeMask, into: live, commands)
         }
-        liveLayer = layer
+        setLive(layer, isMask)
     }
 
-    func endPreview() { liveLayer = nil }
+    private func setLive(_ layer: UUID, _ isMask: Bool) {
+        liveLayer = isMask ? nil : layer
+        liveMask = isMask ? layer : nil
+    }
+
+    func endPreview() {
+        liveLayer = nil
+        liveMask = nil
+    }
+
+    // MARK: Smudge and blur
+
+    /// These change the picture as they go, so they work straight on the live copy.
+    func beginSmear(on drawing: UUID, layer: UUID, isMask: Bool) {
+        strokeBounds = .null
+        smearFrom = []
+        let base = texture(for: drawing)
+        run { fill(live, from: base, $0) }
+        setLive(layer, isMask)
+    }
+
+    /// `sides` stamps belong together, one for each side of the symmetry.
+    func smear(_ stamps: [Stamp], sides: Int, brush: Brush, keepsAlpha: Bool) {
+        guard !stamps.isEmpty, let scratch = pool.take(width, height) else { return }
+        let tip = tipTexture(brush.tip)
+        run { commands in
+            for (i, s) in stamps.enumerated() {
+                let side = i % max(1, sides)
+                let from = side < smearFrom.count ? smearFrom[side] : nil
+                if side < smearFrom.count { smearFrom[side] = s } else { smearFrom.append(s) }
+                let dx = s.x - (from?.x ?? s.x), dy = s.y - (from?.y ?? s.y)
+                if brush.kind == .smudge, hypot(dx, dy) < 0.01 { continue }
+                let r = s.size * 0.72 + 2
+                let area = CGRect(x: s.x - r, y: s.y - r, width: r * 2, height: r * 2).integral.intersection(canvasRect)
+                guard !area.isNull, area.width >= 1, area.height >= 1 else { continue }
+                strokeBounds = strokeBounds.union(area)
+                // Blur looks up to 16 pixels away; smudge as far as it moved.
+                let reach = brush.kind == .blur ? 18 : max(abs(dx), abs(dy)) + 2
+                let source = area.insetBy(dx: -reach, dy: -reach).integral.intersection(canvasRect)
+                let corner = MTLOrigin(x: Int(source.minX), y: Int(source.minY), z: 0)
+                let blit = commands.makeBlitCommandEncoder()
+                blit?.copy(from: live, sourceSlice: 0, sourceLevel: 0, sourceOrigin: corner, sourceSize: MTLSize(width: Int(source.width), height: Int(source.height), depth: 1),
+                           to: scratch, destinationSlice: 0, destinationLevel: 0, destinationOrigin: corner)
+                blit?.endEncoding()
+                var u = SmearUniforms(place: SIMD4(Float(s.x), Float(s.y), Float(s.size), Float(s.angle)),
+                                      move: SIMD4(Float(dx), Float(dy), Float(s.flow * brush.opacity), brush.kind == .blur ? 1 : 0),
+                                      shape: SIMD4(Float(brush.hardness), Float(brush.roundness), keepsAlpha ? 1 : 0, tip == nil ? 0 : 1),
+                                      region: SIMD4(Float(area.minX), Float(area.minY), Float(area.width), Float(area.height)))
+                guard let e = commands.makeComputeCommandEncoder() else { continue }
+                e.setComputePipelineState(smearPipeline)
+                for (n, t) in [scratch, live, tip ?? noTip].enumerated() { e.setTexture(t, index: n) }
+                e.setBytes(&u, length: MemoryLayout<SmearUniforms>.stride, index: 0)
+                let w = smearPipeline.threadExecutionWidth, h = max(1, smearPipeline.maxTotalThreadsPerThreadgroup / w)
+                e.dispatchThreadgroups(MTLSize(width: (Int(area.width) + w - 1) / w, height: (Int(area.height) + h - 1) / h, depth: 1),
+                                       threadsPerThreadgroup: MTLSize(width: w, height: h, depth: 1))
+                e.endEncoding()
+            }
+        }
+        pool.give(scratch)
+    }
+
+    func commitSmear(to drawing: UUID) -> PixelPatch? {
+        defer { endPreview() }
+        guard !strokeBounds.isNull, let t = texture(for: drawing) else { return nil }
+        run(wait: true) { fill(t, from: live, $0) }
+        return recordChange(drawing, in: t, rect: strokeBounds)
+    }
+
+    private func tipTexture(_ name: String?) -> MTLTexture? {
+        guard let name else { return nil }
+        if let t = tips[name] { return t }
+        guard let cover = BrushTips.cover(name) else { return nil }
+        let side = BrushTip.side
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: side, height: side, mipmapped: true)
+        d.usage = [.shaderRead]
+        d.storageMode = .shared
+        guard let t = device.makeTexture(descriptor: d) else { return nil }
+        cover.withUnsafeBytes { t.replace(region: MTLRegionMake2D(0, 0, side, side), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: side) }
+        run { let e = $0.makeBlitCommandEncoder(); e?.generateMipmaps(for: t); e?.endEncoding() }
+        tips[name] = t
+        return t
+    }
+
+    /// One drawing by itself, for making a brush tip.
+    func picture(of drawing: UUID) -> CGImage? {
+        guard let t = texture(for: drawing) else { return nil }
+        return PixelImage.make(Data(read(t)), width: width, height: height)
+    }
+
+    // MARK: Masks
+
+    /// Shows what was hidden and hides what was shown.
+    func swapMask(_ drawing: UUID) -> PixelPatch? {
+        guard let t = texture(for: drawing) ?? load([:], as: drawing), let other = pool.take(width, height) else { return nil }
+        run(wait: true) { commands in
+            compute(commands, swapPipeline, [t, other]) { _ in }
+            fill(t, from: other, commands)
+        }
+        pool.give(other)
+        return recordChange(drawing, in: t, rect: canvasRect)
+    }
+
+    /// A layer with its mask applied, in place on the page. Nil when there is nothing to hide.
+    private func masked(_ source: MTLTexture, _ axes: SIMD4<Float>, _ origin: SIMD4<Float>, _ doc: AnimDocument, _ layer: AnimLayer, _ frame: Int, _ space: CGAffineTransform,
+                        _ commands: MTLCommandBuffer) -> MTLTexture? {
+        guard let mask = layer.mask, mask.isOn, let cover = maskPicture(layer, mask), let out = pool.take(width, height),
+              let at = placement(CGAffineTransform(doc.layerMatrix(layer, at: Double(frame))).concatenating(space)) else { return nil }
+        var u = LayerUniforms(axes: axes, origin: origin, clipAxes: at.axes, clipOrigin: at.origin)
+        compute(commands, maskPipeline, [source, cover, out]) { $0.setBytes(&u, length: MemoryLayout<LayerUniforms>.stride, index: 0) }
+        return out
+    }
+
+    private func maskPicture(_ layer: AnimLayer, _ mask: LayerMask) -> MTLTexture? { liveMask == layer.id ? live : texture(for: mask.drawing) }
 
     func commitStroke(to drawing: UUID, paint: Paint) -> PixelPatch? {
         defer { endPreview() }
@@ -416,7 +547,7 @@ final class Renderer {
 
     func previewTransform(_ transform: CGAffineTransform, layer: UUID) {
         run { place(transform, into: live, $0) }
-        liveLayer = layer
+        setLive(layer, false)
     }
 
     /// Passing nil deletes the lifted area.
@@ -459,8 +590,10 @@ final class Renderer {
     /// `space` shifts the whole page, which lets the fill tool look at it from inside a moved layer.
     @discardableResult
     func composite(_ doc: AnimDocument, frame: Int, activeLayer: UUID? = nil, onion: OnionSettings? = nil,
-                   background: Bool = true, space: CGAffineTransform = .identity, restingRig: UUID? = nil, effects: Bool = true, wait: Bool = false) -> MTLTexture {
+                   background: Bool = true, space: CGAffineTransform = .identity, restingRig: UUID? = nil, effects: Bool = true, editingMask: UUID? = nil, wait: Bool = false) -> MTLTexture {
         self.restingRig = restingRig
+        var borrowed: [MTLTexture] = []
+        defer { borrowed.forEach(pool.give) }
         var target = ping, spare = pong
         run(wait: wait) { commands in
             let pass = MTLRenderPassDescriptor()
@@ -504,22 +637,38 @@ final class Renderer {
                     u.clipped = 1
                     u.clipAxes = d.axes
                     u.clipOrigin = d.origin
+                    if let m = masked(d.texture, d.axes, d.origin, doc, doc.layers[base], frame, space, commands) {
+                        borrowed.append(m)
+                        clip = m
+                        u.clipAxes = SIMD4(1, 0, 0, 1)
+                        u.clipOrigin = SIMD4(0, 0, 0, 1)
+                    }
                 }
                 if let source {
-                    if effects, let t = styledTexture(doc, layer, frame, source.texture, source.axes, source.origin, commands) {
-                        // Effects work on the page, so the layer is already in place.
-                        blend(t, clip: clip, u)
-                    } else {
+                    var picture = source.texture
+                    // Effects and masks work on the page, so after either one the layer is already in place.
+                    if effects, let t = styledTexture(doc, layer, frame, source.texture, source.axes, source.origin, commands) { picture = t } else {
                         u.axes = source.axes
                         u.origin = source.origin
-                        blend(source.texture, clip: clip, u)
                     }
+                    if let m = masked(picture, u.axes, u.origin, doc, layer, frame, space, commands) {
+                        borrowed.append(m)
+                        picture = m
+                        u.axes = SIMD4(1, 0, 0, 1)
+                        u.origin = SIMD4(0, 0, 0, 1)
+                    }
+                    blend(picture, clip: clip, u)
                 }
                 if let sketch {
                     u.axes = SIMD4(1, 0, 0, 1)
                     u.origin = SIMD4(0, 0, 0, 1)
                     blend(sketch, clip: clip, u)
                 }
+            }
+            // A red film over whatever the mask being painted hides.
+            if let editingMask, let l = doc.layers.first(where: { $0.id == editingMask }), let mask = l.mask, let cover = maskPicture(l, mask),
+               let at = placement(CGAffineTransform(doc.layerMatrix(l, at: Double(frame))).concatenating(space)) {
+                blend(cover, clip: nil, LayerUniforms(tint: SIMD4(0.93, 0.25, 0.22, 1), axes: at.axes, origin: at.origin, opacity: 0.42))
             }
         }
         return target
