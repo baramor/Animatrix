@@ -507,7 +507,7 @@ enum SelfTest {
                 check("trace makes shapes", t.isVector && t.document.layers.count == 2 && !t.document.layers[0].isVisible && art?.shapes.count == 2 && t.activeLayer?.exposures.count == 2, "\(art?.shapes.count ?? -1) shapes")
                 let after = r.pixels(t.document, frame: 0)
                 let off = stride(from: 0, to: before.count, by: 4).filter { abs(Int(before[$0]) - Int(after[$0])) > 90 || abs(Int(before[$0 + 2]) - Int(after[$0 + 2])) > 90 }.count
-                check("trace looks the same", off < 60, "\(off) pixels differ")
+                check("trace looks the same", off < 40, "\(off) pixels differ")
                 t.undo()
                 check("trace undoes", t.document.layers.count == 1 && t.document.layers[0].isVisible)
 
@@ -694,10 +694,10 @@ enum SelfTest {
 
             // Playback keeps to the clock.
             // Starting and stopping quickly is what trips up audio hardware.
-            for n in 0..<12 {
+            for n in 0..<36 {
                 m.go(to: n % 5)
                 m.togglePlayback()
-                try await Task.sleep(for: .milliseconds(n * 15))
+                try await Task.sleep(for: .milliseconds(n % 12 * 15))
                 m.togglePlayback()
                 m.scrub(to: n % 7 + 1)
             }

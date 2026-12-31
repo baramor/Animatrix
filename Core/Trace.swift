@@ -80,7 +80,25 @@ enum Tracer {
         var opacity = [(sum: Double, n: Double)](repeating: (0, 0), count: palette.count + 1)
         for i in 0..<count where flat[i] > 0 { opacity[Int(flat[i])].sum += Double(map.px[i * 4 + 3]) / 255; opacity[Int(flat[i])].n += 1 }
 
-        let tolerance = 0.35 + (1 - detail) * 1.3
+        let tolerance = 0.3 + (1 - detail) * 0.9
+        // Each patch's paint as stored, with its own transparency.
+        let paints: [SIMD4<Float>] = [.zero] + palette.enumerated().map { n, c in
+            let o = opacity[n + 1], a = Float(o.n > 0 ? o.sum / o.n : 1)
+            return SIMD4(c.x * a, c.y * a, c.z * a, 255 * a)
+        }
+        func stored(_ x: Int, _ y: Int) -> SIMD4<Float> {
+            let i = (y * w + x) * 4
+            return SIMD4(Float(map.px[i]), Float(map.px[i + 1]), Float(map.px[i + 2]), Float(map.px[i + 3]))
+        }
+        /// How far past the middle of the inside pixel an edge runs, judged by how the two pixels blend.
+        func edgeSpot(_ ix: Int, _ iy: Int, _ ox: Int, _ oy: Int) -> Double {
+            guard ox >= 0, oy >= 0, ox < w, oy < h else { return 0.5 }
+            let a = paints[Int(label[iy * w + ix])], b = paints[Int(label[oy * w + ox])], d = a - b, length = (d * d).sum()
+            guard length > 400 else { return 0.5 }
+            let inside = ((stored(ix, iy) - b) * d).sum() / length, outside = ((stored(ox, oy) - b) * d).sum() / length
+            guard inside - outside > 0.05 else { return 0.5 }
+            return Double(min(max((inside - 0.5) / (inside - outside), 0), 1))
+        }
         var art = VectorArt()
         for i in order {
             let p = patches[i], own = Int32(i), mine = rank[i]
@@ -92,7 +110,7 @@ enum Tracer {
                 guard rank[Int(r)] > mine else { return false }
                 return (x > 0 && region[y * w + x - 1] == own) || (x < w - 1 && region[y * w + x + 1] == own) || (y > 0 && region[(y - 1) * w + x] == own) || (y < h - 1 && region[(y + 1) * w + x] == own)
             }
-            let loops = outlines(isIn, x0: max(0, p.x0 - 1), y0: max(0, p.y0 - 1), x1: min(w - 1, p.x1 + 1), y1: min(h - 1, p.y1 + 1))
+            let loops = outlines(isIn, edgeSpot, x0: max(0, p.x0 - 1), y0: max(0, p.y0 - 1), x1: min(w - 1, p.x1 + 1), y1: min(h - 1, p.y1 + 1))
             guard let outer = loops.max(by: { $0.area < $1.area }), outer.area > 0 else { continue }
             var nodes = closedCurve(outer.points, min(tolerance, 0.15 + outer.area.squareRoot() * 0.05))
             guard nodes.count > 1 else { continue }
@@ -201,7 +219,7 @@ enum Tracer {
     // MARK: Outlines
 
     /// Walks every border between inside and outside. Outer loops have positive area, holes negative.
-    private static func outlines(_ isIn: (Int, Int) -> Bool, x0: Int, y0: Int, x1: Int, y1: Int) -> [(points: [VPoint], area: Double)] {
+    private static func outlines(_ isIn: (Int, Int) -> Bool, _ edgeSpot: (Int, Int, Int, Int) -> Double, x0: Int, y0: Int, x1: Int, y1: Int) -> [(points: [VPoint], area: Double)] {
         let bw = x1 - x0 + 1, bh = y1 - y0 + 1
         var inside = [Bool](repeating: false, count: (bw + 2) * (bh + 2))
         let row = bw + 2
@@ -217,7 +235,16 @@ enum Tracer {
                 repeat {
                     if d == 0 { seen[cy * row + cx] = true }
                     let nx = cx + step[d].0, ny = cy + step[d].1
-                    points.append(VPoint(x: Double(cx + nx) / 2 + Double(x0 - 1), y: Double(cy + ny) / 2 + Double(y0 - 1)))
+                    // The pixels on either side of this piece of border.
+                    let (ix, iy, ox, oy): (Int, Int, Int, Int)
+                    switch d {
+                    case 0: (ix, iy, ox, oy) = (cx, cy, cx, cy - 1)
+                    case 1: (ix, iy, ox, oy) = (cx - 1, cy, cx, cy)
+                    case 2: (ix, iy, ox, oy) = (cx - 1, cy - 1, cx - 1, cy)
+                    default: (ix, iy, ox, oy) = (cx, cy - 1, cx - 1, cy - 1)
+                    }
+                    let push = edgeSpot(ix + x0 - 1, iy + y0 - 1, ox + x0 - 1, oy + y0 - 1) - 0.5
+                    points.append(VPoint(x: Double(cx + nx) / 2 + Double(x0 - 1) + Double(ox - ix) * push, y: Double(cy + ny) / 2 + Double(y0 - 1) + Double(oy - iy) * push))
                     area += Double(cx * ny - nx * cy) / 2
                     cx = nx; cy = ny
                     // The two pixels ahead decide the turn.
@@ -248,12 +275,8 @@ enum Tracer {
             seen[(y - by) * bw + x - bx] = true
             stack.append((x, y))
         }
-        // A horizontal border piece has pixels straight above and below it.
-        for p in hole where p.x != p.x.rounded() {
-            let x = Int(p.x), y = Int(p.y)
-            visit(x, y)
-            if !stack.isEmpty { break }
-            visit(x, y - 1)
+        for p in hole {
+            for (x, y) in [(0.6, 0.0), (-0.6, 0), (0, 0.6), (0, -0.6)] { visit(Int(p.x + x), Int(p.y + y)) }
             if !stack.isEmpty { break }
         }
         while let (x, y) = stack.popLast() {

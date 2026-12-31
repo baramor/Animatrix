@@ -1051,3 +1051,17 @@ final class FigureTests: XCTestCase {
         XCTAssertEqual(art.shapes.count, 9, "outline, head, eyes, body and limbs")
     }
 }
+
+extension TraceTests {
+    func testCirclesAreTrueToAFractionOfAPixel() {
+        for r in [4.0, 10, 40, 150] {
+            for d in [0.2, 0.6, 1.0] {
+                let b = painted(400, 400) { x, y in hypot(x - 200, y - 200) < r ? (1, 0, 0, 1) : clear }
+                let s = Tracer.trace(b, .init(colors: 6, detail: d)).shapes[0]
+                let rs = s.flattened().map { hypot($0.x - 200, $0.y - 200) }
+                XCTAssertEqual(rs.reduce(0, +) / Double(rs.count), r, accuracy: 0.2)
+                XCTAssertLessThan(s.nodes.count, 26, "few points")
+            }
+        }
+    }
+}

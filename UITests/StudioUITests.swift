@@ -150,7 +150,7 @@ final class StudioUITests: XCTestCase {
     }
 
     func testInBetweensTraceAndLibrary() {
-        app.buttons["Drawing options"].firstMatch.tap()
+        app.buttons["Drawing options"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         app.buttons["Make In-Betweens"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Make"].firstMatch.waitForExistence(timeout: 5))
         shot("inbetween_sheet")
