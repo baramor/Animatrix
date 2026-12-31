@@ -40,6 +40,55 @@ struct HoldToMove: ViewModifier {
     }
 }
 
+/// An edge to drag. It takes hold the moment it's touched, so waiting on it never picks up what it belongs to,
+/// and it reaches past the edge, so even a drawing one frame wide has something to grab.
+struct EdgeHandle: View {
+    let model: StudioModel
+    /// How far it reaches into the block and out of it.
+    let inside: CGFloat
+    let outside: CGFloat
+    var isStart = false
+    let label: String
+    /// Points dragged so far, or nil when let go without a result.
+    let drag: (Double?) -> Void
+    let done: (Double) -> Void
+    var menu: () -> Void = {}
+    @GestureState private var isHeld = false
+    @State private var began: Date?
+
+    var body: some View {
+        // The mark stands on the edge itself.
+        ZStack(alignment: isStart ? .trailing : .leading) {
+            Color.clear
+            Capsule().fill(Theme.accent).overlay(Capsule().strokeBorder(.black.opacity(0.35), lineWidth: 1))
+                .frame(width: isHeld ? 9 : 7, height: isHeld ? 30 : 24)
+                .padding(isStart ? .trailing : .leading, max(0, inside - 3.5))
+        }
+        .frame(width: inside + outside, height: TimelineTracks.row)
+        .contentShape(Rectangle())
+        .offset(x: isStart ? -outside : outside)
+        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .updating($isHeld) { _, held, _ in held = true }
+            .onChanged {
+                if began == nil { began = Date(); model.stop() }
+                model.isTimelineBusy = true
+                drag(Double($0.translation.width))
+            }
+            .onEnded { v in
+                let isLong = Date().timeIntervalSince(began ?? Date()) > 0.5, by = Double(v.translation.width)
+                done(by)
+                // Holding without dragging asks for the menu, as it does anywhere else on the block.
+                if isLong, abs(by) < 4, abs(v.translation.height) < 8 { menu() }
+            })
+        .onChange(of: isHeld) { _, held in
+            // Also reached when the system takes the touch away.
+            if !held { model.isTimelineBusy = false; began = nil; drag(nil) }
+        }
+        .accessibilityElement()
+        .accessibilityLabel(label)
+    }
+}
+
 /// Lets one finger scrub by swiping sideways anywhere on the tracks. Two fingers scroll
 /// the timeline, and one finger still scrolls up and down.
 struct TimelineScrubber: UIViewRepresentable {

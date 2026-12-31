@@ -14,8 +14,8 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: Animatrix
-        CFBundleShortVersionString: "1.1"
-        CFBundleVersion: "11"
+        CFBundleShortVersionString: "1.1.1"
+        CFBundleVersion: "12"
         UILaunchScreen: {}
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: false

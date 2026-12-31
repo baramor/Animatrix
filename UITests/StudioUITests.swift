@@ -75,6 +75,38 @@ final class StudioUITests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
+    /// A two-frame drawing, zoomed far out: its end can be dragged quickly, after a pause, or from just beside it.
+    func testStretchingShortDrawings() {
+        for _ in 0..<8 { app.buttons["Previous drawing"].firstMatch.tap() }
+        app.sliders["Timeline zoom"].firstMatch.adjust(toNormalizedSliderPosition: 0.05)
+        func first() -> XCUIElement { app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Drawing at frame 1, held for'")).element(boundBy: 0) }
+        func held() -> Int { Int(first().label.components(separatedBy: "held for ").last ?? "") ?? 0 }
+        XCTAssertTrue(first().waitForExistence(timeout: 10))
+        first().tap()
+        XCTAssertEqual(held(), 2)
+        XCTAssertLessThan(first().frame.width, 30, "it really is small")
+        var last = 2
+        for (wait, beside) in [(0.05, 1.0), (0.8, 1.0), (0.05, 9.0), (0.8, 9.0)] {
+            let edge = first().coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5)).withOffset(CGVector(dx: beside, dy: 0))
+            edge.press(forDuration: wait, thenDragTo: edge.withOffset(CGVector(dx: 60, dy: 0)))
+            sleep(1)
+            XCTAssertTrue(first().exists, "it stays at frame 1")
+            XCTAssertGreaterThan(held(), last, "longer after waiting \(wait) s, \(beside) points out")
+            last = held()
+            if wait == 0.8 && beside == 1 { shot("stretched") }
+        }
+        // Dragging back makes it shorter, and the middle still moves it.
+        let edge = first().coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+        edge.press(forDuration: 0.6, thenDragTo: edge.withOffset(CGVector(dx: -60, dy: 0)))
+        sleep(1)
+        XCTAssertLessThan(held(), last)
+        let middle = first().coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5)), kept = held()
+        middle.press(forDuration: 0.8, thenDragTo: middle.withOffset(CGVector(dx: 90, dy: 0)))
+        sleep(1)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Drawing at frame ' AND label ENDSWITH 'held for \(kept)'")).firstMatch.exists, "moving keeps the length")
+        shot("moved")
+    }
+
     /// Draws a stripe on the first ball and sends it along to the others.
     func testCarryDetails() {
         for _ in 0..<8 { app.buttons["Previous drawing"].firstMatch.tap() }

@@ -223,12 +223,9 @@ private struct SoundClipView: View {
         .frame(width: w, height: TimelineTracks.row - 8)
         .clipShape(shape)
         .overlay(shape.strokeBorder(isPicked ? Theme.accent : Theme.accent.opacity(0.4), lineWidth: isPicked ? 2 : 1))
-        .overlay(alignment: .leading) { if isPicked { grip(start: true) } }
-        .overlay(alignment: .trailing) { if isPicked { grip(start: false) } }
         .contentShape(Rectangle())
         .shadow(color: .black.opacity(isLifted ? 0.5 : 0), radius: 8, y: 4)
         .padding(.vertical, 4)
-        .offset(x: Double(c.start) * cell + (shift / cell).rounded() * cell)
         .onTapGesture { model.selectedClipID = clip.id }
         .modifier(HoldToMove(model: model, cell: cell, shift: $shift, isLifted: $isLifted, move: { by in
             model.selectedClipID = clip.id
@@ -244,25 +241,24 @@ private struct SoundClipView: View {
         .accessibilityElement()
         .accessibilityLabel("Sound \(clip.name), starts at frame \(clip.start + 1)")
         .accessibilityAddTraits(isPicked ? [.isButton, .isSelected] : .isButton)
+        .overlay(alignment: .leading) { if isPicked && !isLifted { edge(start: true, width: w) } }
+        .overlay(alignment: .trailing) { if isPicked && !isLifted { edge(start: false, width: w) } }
+        .offset(x: Double(c.start) * cell + (shift / cell).rounded() * cell)
+        .zIndex(isPicked ? 1 : 0)
     }
 
-    private func grip(start: Bool) -> some View {
+    private func edge(start: Bool, width: Double) -> some View {
         let fps = model.document.fps
-        return Capsule().fill(Theme.accent).frame(width: 4, height: 20)
-            .frame(width: 22, height: TimelineTracks.row - 8)
-            .contentShape(Rectangle())
-            .highPriorityGesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                .onChanged {
-                    model.isTimelineBusy = true
-                    let by = Int((Double($0.translation.width) / cell).rounded())
-                    var c = clip
-                    if start { c.trimStart(to: clip.start + by, fps: fps) } else { c.trimEnd(to: clip.end(fps) + by, fps: fps) }
-                    trimmed = c
-                }
-                .onEnded { _ in
-                    model.isTimelineBusy = false
-                    if let t = trimmed, t != clip { model.editClip(clip.id, "Trim Sound") { $0 = t } }
-                    trimmed = nil
-                })
+        func trim(_ points: Double) -> AudioClip {
+            let by = Int((points / cell).rounded())
+            var c = clip
+            if start { c.trimStart(to: clip.start + by, fps: fps) } else { c.trimEnd(to: clip.end(fps) + by, fps: fps) }
+            return c
+        }
+        return EdgeHandle(model: model, inside: min(12, width * 0.3), outside: 18, isStart: start, label: start ? "Start of \(clip.name)" : "End of \(clip.name)",
+                          drag: { trimmed = $0.map(trim) }, done: { by in
+            let t = trim(by)
+            if t != clip { model.editClip(clip.id, "Trim Sound") { $0 = t } }
+        }, menu: { showsMenu = true })
     }
 }

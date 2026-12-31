@@ -1191,6 +1191,23 @@ final class CameraTests: XCTestCase {
     }
 }
 
+final class HoldTests: XCTestCase {
+    func testLengtheningFillsEmptySpaceFirst() {
+        var l = AnimLayer(name: "L")
+        l.exposures = [Exposure(drawing: UUID(), start: 0, length: 2), Exposure(drawing: UUID(), start: 28, length: 18)]
+        let id = l.exposures[0].id
+        l.setLength(of: id, to: 20)
+        XCTAssertEqual(l.exposures.map(\.start), [0, 28], "there was room")
+        l.setLength(of: id, to: 30)
+        XCTAssertEqual(l.exposures.map(\.start), [0, 30], "it pushes only as far as it has to")
+        l.setLength(of: id, to: 25)
+        XCTAssertEqual(l.exposures.map(\.start), [0, 25], "neighbors stay together")
+        l.exposures[1].start = 40
+        l.setLength(of: id, to: 3)
+        XCTAssertEqual(l.exposures.map(\.start), [0, 40], "drawings further on stay where they are")
+    }
+}
+
 final class CarryTests: XCTestCase {
     private let w = 640, h = 360
     private typealias P = Carry.P

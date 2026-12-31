@@ -40,12 +40,13 @@ extension AnimLayer {
         if closingGap { shift(from: i, by: -length) }
     }
 
-    /// Changes how long a drawing holds; later drawings move with it.
+    /// Changes how long a drawing holds. Empty space after it is used up first; drawings right behind it move along.
     mutating func setLength(of id: UUID, to length: Int) {
         guard let i = exposures.firstIndex(where: { $0.id == id }) else { return }
         let delta = max(1, length) - exposures[i].length
+        let gap = i + 1 < exposures.count ? exposures[i + 1].start - exposures[i].end : 0
         exposures[i].length += delta
-        shift(from: i + 1, by: delta)
+        shift(from: i + 1, by: delta > 0 ? max(0, delta - gap) : (gap == 0 ? delta : 0))
     }
 
     /// Lifts a drawing out and drops it at `frame`. Landing on another drawing

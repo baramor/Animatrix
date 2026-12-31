@@ -555,14 +555,12 @@ private struct ExposureBlock: View {
                         .frame(width: 16, height: 14).background(Theme.accent, in: RoundedRectangle(cornerRadius: 3)).padding(3).padding(.trailing, isActive ? 6 : 0)
                 }
             }
-            .overlay(alignment: .trailing) { if isActive && !layer.isLocked { grip } }
             .frame(width: max(3, CGFloat(length) * cell - 2), height: TimelineTracks.row - 8)
             .padding(.vertical, 4).padding(.horizontal, 1)
             .contentShape(Rectangle())
             .offset(x: shift)
             .scaleEffect(isLifted ? 1.06 : 1)
             .shadow(color: .black.opacity(isLifted ? 0.5 : 0), radius: 8, y: 4)
-            .zIndex(isLifted ? 1 : 0)
             .animation(.snappy(duration: 0.15), value: isLifted)
             .gesture(SpatialTapGesture().onEnded { tap in
                 model.stop()
@@ -584,19 +582,21 @@ private struct ExposureBlock: View {
             .accessibilityElement()
             .accessibilityLabel((layer.mouth(of: exposure).map { "\($0.title) mouth" } ?? "Drawing") + " at frame \(exposure.start + 1), held for \(exposure.length)")
             .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
+            // On top of everything above, so touching it can't tap, lift or move the drawing.
+            .overlay(alignment: .trailing) { if isActive && !layer.isLocked && !isLifted { handle } }
+            .zIndex(isLifted ? 2 : (isActive ? 1 : 0))
     }
 
-    private var grip: some View {
-        Capsule().fill(Theme.accent).frame(width: 4, height: 18).padding(.trailing, 3)
-            .frame(width: min(28, max(12, cell * 0.8)), height: TimelineTracks.row - 8, alignment: .trailing)
-            .contentShape(Rectangle())
-            .highPriorityGesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                .onChanged { model.isTimelineBusy = true; stretch = $0.translation.width }
-                .onEnded { _ in
-                    model.isTimelineBusy = false
-                    let length = max(1, exposure.length + Int((stretch / cell).rounded()))
-                    stretch = 0
-                    if length != exposure.length { model.resizeExposure(exposure.id, in: layer.id, to: length) }
-                })
+    private var handle: some View {
+        let width = CGFloat(exposure.length) * cell
+        let next = layer.exposures.first { $0.start >= exposure.end }
+        let gap = next.map { CGFloat($0.start - exposure.end) * cell } ?? .infinity
+        // A neighbor right behind keeps most of itself.
+        let room = gap + (next.map { min(9, CGFloat($0.length) * cell * 0.35) } ?? 0)
+        return EdgeHandle(model: model, inside: min(12, width * 0.35), outside: min(24, room), label: "Length of drawing at frame \(exposure.start + 1)",
+                          drag: { stretch = $0 ?? 0 }, done: { by in
+            let length = max(1, exposure.length + Int((by / cell).rounded()))
+            if length != exposure.length { model.resizeExposure(exposure.id, in: layer.id, to: length) }
+        }, menu: { showsMenu = true })
     }
 }
