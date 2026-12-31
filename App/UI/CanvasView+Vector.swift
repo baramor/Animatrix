@@ -153,6 +153,8 @@ extension CanvasUIView {
         vectorAction = .none
         switch done {
         case .none: return
+        case .stroke where quick != nil:
+            if let s = quickVector() { model.addShape("QuickShape", s) }
         case .stroke:
             // Catch the line up with where the pencil lifted.
             if let l = vectorLift, let e = vectorPoints.last, hypot(l.x - e.x, l.y - e.y) > 0.5 { vectorPoints.append(VPoint(x: l.x, y: l.y, w: e.w)) }
@@ -192,6 +194,7 @@ extension CanvasUIView {
     func previewVector() {
         var shape: VShape?
         switch vectorAction {
+        case .stroke where quick != nil: shape = quickVector()
         case .stroke:
             if let b = vectorBrush {
                 var ink = model.color

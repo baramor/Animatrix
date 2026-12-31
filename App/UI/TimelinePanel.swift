@@ -143,11 +143,12 @@ struct TimelineTracks: View {
         GeometryReader { space in
             let layers = Array(model.document.layers.reversed())
             let rigs = model.document.usedRigs
+            let cameras = model.document.cameras
             let effects = model.document.animatedEffects
             // Room past the end to drop drawings and scrub.
             let frames = model.document.frameCount + 48
             let width = max(space.size.width, Self.names + CGFloat(frames) * cell)
-            let height = max(space.size.height, Self.ruler + layers.reduce(0) { $0 + Self.height($1) } + (model.document.camera == nil ? 0 : Self.row) + CGFloat(rigs.count + effects.count) * Self.row + CGFloat(model.document.audioTracks.count) * Self.row)
+            let height = max(space.size.height, Self.ruler + layers.reduce(0) { $0 + Self.height($1) } + CGFloat(cameras.count) * Self.row + CGFloat(rigs.count + effects.count) * Self.row + CGFloat(model.document.audioTracks.count) * Self.row)
             let first = max(0, Int(offset.x / cell) - 2)
             let visible = first...(first + Int(space.size.width / cell) + 4)
 
@@ -156,8 +157,9 @@ struct TimelineTracks: View {
                     ZStack(alignment: .topLeading) {
                         PlayheadAnchor(model: model, cell: cell, height: height)
                         VStack(spacing: 0) {
-                            if let camera = model.document.camera {
-                                KeyRow(model: model, target: .camera, motion: camera.motion, cell: cell, width: width - Self.names, height: Self.row)
+                            ForEach(cameras, id: \.id) { c in
+                                KeyRow(model: model, target: .camera(c.id), motion: c.camera.motion, cell: cell, width: width - Self.names, height: Self.row,
+                                       spans: cameras.count > 1 ? model.document.cameraSpans(c.id) : [])
                             }
                             ForEach(rigs) { rig in
                                 KeyRow(model: model, target: .rig(rig.id), motion: rig.asMotion, cell: cell, width: width - Self.names, height: Self.row)
@@ -175,7 +177,7 @@ struct TimelineTracks: View {
                         Ruler(model: model, cell: cell, visible: visible, width: width - Self.names)
                             .offset(x: Self.names, y: offset.y)
                         VStack(spacing: 0) {
-                            if model.document.camera != nil { cameraName }
+                            ForEach(cameras, id: \.id) { cameraName($0.id, $0.name, $0.camera) }
                             ForEach(rigs) { rigName($0) }
                             ForEach(effects, id: \.effect.id) { effectName($0.owner, $0.effect) }
                             ForEach(model.document.audioTracks) { soundName($0) }
@@ -257,24 +259,31 @@ struct TimelineTracks: View {
         .contextMenu { Button("Delete Sound", systemImage: "trash", role: .destructive) { model.deleteTrack(track.id) } }
     }
 
-    private var cameraName: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "video").font(.footnote).foregroundStyle(Theme.accent).frame(width: 18)
-            Text("Camera").font(.footnote.weight(model.editsCamera ? .semibold : .regular))
+    private func cameraName(_ id: UUID?, _ name: String, _ camera: Camera) -> some View {
+        let isActive = model.editsCamera && model.chosenCamera == id
+        let isLive = model.document.liveCamera(at: model.currentFrame) == id
+        return HStack(spacing: 7) {
+            Image(systemName: isLive ? "video.fill" : "video").font(.footnote).foregroundStyle(isLive ? Theme.accent : Theme.dim).frame(width: 18)
+            Text(name).font(.footnote.weight(isActive ? .semibold : .regular)).lineLimit(1)
             Spacer(minLength: 0)
-            IconButton(title: model.looksThroughCamera ? "Leave camera view" : "Look through camera", symbol: "viewfinder", isOn: model.looksThroughCamera, size: 30) {
-                model.looksThroughCamera.toggle()
+            if id == nil {
+                IconButton(title: model.looksThroughCamera ? "Leave camera view" : "Look through camera", symbol: "viewfinder", isOn: model.looksThroughCamera, size: 30) {
+                    model.looksThroughCamera.toggle()
+                }
+            } else {
+                IconButton(title: "Switch to \(name) here", symbol: "arrow.triangle.branch", isOn: isLive, size: 30) { if !isLive { model.switchCamera(to: id) } }
             }
         }
         .padding(.leading, 10).padding(.trailing, 4)
         .frame(width: Self.names, height: Self.row)
-        .background(model.editsCamera ? Theme.accent.opacity(0.18) : .clear)
+        .background(isActive ? Theme.accent.opacity(0.18) : .clear)
         .overlay(alignment: .bottom) { Theme.line.frame(height: 1) }
         .contentShape(Rectangle())
-        .onTapGesture { model.editsCamera = true }
+        .onTapGesture { model.activate(.camera(id)) }
         .contextMenu {
-            Button("Delete All Camera Keys", systemImage: "diamond", role: .destructive) { model.deleteAllKeys(of: .camera) }.disabled(model.document.camera?.motion.isEmpty ?? true)
-            Button("Remove Camera", systemImage: "trash", role: .destructive) { model.removeCamera() }
+            if !isLive { Button("Switch to \(name) Here", systemImage: "arrow.triangle.branch") { model.switchCamera(to: id) } }
+            Button("Delete All Camera Keys", systemImage: "diamond", role: .destructive) { model.deleteAllKeys(of: .camera(id)) }.disabled(camera.motion.isEmpty)
+            Button("Remove Camera", systemImage: "trash", role: .destructive) { model.removeCamera(id) }
         }
     }
 
@@ -435,12 +444,18 @@ private struct KeyRow: View {
     let cell: Double
     let width: CGFloat
     let height: CGFloat
+    /// Where a camera is the one the film sees through.
+    var spans: [FrameRange] = []
     @State private var shift = 0.0
     @State private var isLifted = false
     @State private var showsMenu = false
 
     var body: some View {
         ZStack(alignment: .topLeading) {
+            ForEach(spans, id: \.first) { s in
+                RoundedRectangle(cornerRadius: 5).fill(Theme.accent.opacity(0.24)).padding(.vertical, 4)
+                    .frame(width: CGFloat(s.count) * cell, height: height).offset(x: CGFloat(s.first) * cell).allowsHitTesting(false)
+            }
             Theme.accent.opacity(isLifted ? 0.16 : 0.05)
                 .contentShape(Rectangle())
                 .gesture(SpatialTapGesture().onEnded { tap in

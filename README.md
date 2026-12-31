@@ -2,19 +2,19 @@
 
 A native 2D animation studio for iPad (iPadOS 17 or later), written in Swift, SwiftUI and Metal.
 
-## What works in this version (0.9)
+## What works in this version (1.0)
 
-This covers phases 1 to 3 of the plan, phase 4 apart from the items listed below, phases 5 and 7, and phase 6 apart from multiple cameras. Everything on screen is meant to do something; there are no placeholder buttons.
+This covers phases 1 to 3 of the plan, phase 4 apart from the items listed below, phases 5 and 7, and phase 6. Everything on screen is meant to do something; there are no placeholder buttons.
 
-- **Drawing:** fifteen brushes, including smudge and blur, and an eraser with pressure, tilt, grain, wet edges, scatter and stabilization; editable and duplicable brushes; fill, eyedropper, line, rectangle, ellipse; lasso with move, scale, rotate and flip; symmetry, grid, and one, two and three point perspective guides that strokes can follow; brush tips from photos, files or drawings.
+- **Drawing:** fifteen brushes, including smudge and blur, and an eraser with pressure, tilt, grain, wet edges, scatter and stabilization; editable and duplicable brushes; fill, eyedropper, line, rectangle, ellipse; lasso with move, scale, rotate and flip; symmetry, grid, and one, two and three point perspective guides that strokes can follow; QuickShape, which turns a held stroke into a clean line, arc, circle, triangle or rectangle; brush tips from photos, files or drawings.
 - **Layers:** opacity, 12 blend modes, clipping, masks, alpha lock, locking, color labels.
 - **Timeline:** holds, drag to move or stretch, add, duplicate, copy and paste, split, retime on ones to fours, linked repeating cycles, playback range, speed, loop, skipped-frame count.
 - **Vector layers:** pressure-sensitive strokes that stay editable, a pen tool, point and handle editing, solid and gradient fills, variable line width, morphs between drawings with easing, conversion to painted layers, and SVG export.
 - **Rigging:** bones in painted or vector drawings, limbs that bend when a hand or foot is dragged, planted feet, turn limits, linked bones, automatic weights with hand painting, several layers on one rig, a person skeleton, ready-made movements, saved poses, and rigs that can be reused in other films.
-- **Sound:** import and voice recording, waveform tracks, trimming, splitting, fades and volume, scrubbing by ear, playback locked to the picture, and sound in MP4 and MOV exports.
+- **Sound:** import and voice recording, waveform tracks, trimming, splitting, fades and volume, scrubbing by ear, playback locked to the picture at every speed, and sound in MP4 and MOV exports.
 - **Lip-sync:** mouth shapes suggested from the sound alone or from typed dialogue, a starter mouth for each shape that can be redrawn once and changes everywhere, and hand editing on the timeline.
 - **Motion:** keyframes for position, size, rotation and opacity on every layer; easing presets including bounce, elastic, anticipate and overshoot; an editable timing curve; a graph editor; curved motion paths shown on the canvas; a movable pivot. You can keep drawing on a layer while it moves.
-- **Camera:** pan, zoom, turn and handheld shake over a canvas larger than the finished picture.
+- **Cameras:** pan, zoom, turn and handheld shake over a canvas larger than the finished picture, and any number of cameras with cuts and glides between them.
 - **In-betweens:** draws the frames between two painted drawings by matching and bending their parts, as ordinary drawings you can touch up.
 - **Tracing:** turns painted drawings into editable vector shapes, with a live preview.
 - **Library:** saves drawings, layers and rigged characters for use in any film; pictures and photos can be added as layers.
@@ -26,7 +26,7 @@ This covers phases 1 to 3 of the plan, phase 4 apart from the items listed below
 
 ## Not built yet
 
-Multiple cameras, sound at other playback speeds, AI tools.
+AI tools.
 
 ## Layout
 

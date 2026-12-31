@@ -76,9 +76,12 @@ enum Tool: Hashable, CaseIterable {
 /// What the move tool and motion panel act on.
 enum MotionTarget: Hashable {
     case layer(UUID)
-    case camera
+    /// Nil is the first camera.
+    case camera(UUID?)
     case rig(UUID)
     case effect(EffectOwner, UUID)
+
+    var isCamera: Bool { if case .camera = self { return true } else { return false } }
 }
 
 struct Selection {
@@ -109,6 +112,8 @@ final class StudioModel {
     var gridSpacing = 0.0 { didSet { viewDirty = true } }
     var fingerDraws: Bool { didSet { Settings.save(fingerDraws, "fingerDraws") } }
     var evenShapes = false
+    /// Holding still at the end of a stroke turns it into a clean shape.
+    var quickShapes = true { didSet { Settings.save(quickShapes, "quickShapes") } }
     var fillTolerance = 0.15
     var fillUsesAllLayers = true
     /// Frames each new drawing is held for.
@@ -120,6 +125,7 @@ final class StudioModel {
     private(set) var droppedFrames = 0
 
     private(set) var selection: Selection?
+    var activeCameraID: UUID?
     /// The motion panel and move tool work on the camera instead of the active layer.
     var editsCamera = false { didSet { viewDirty = true } }
     /// Shows the finished picture instead of the whole page.
@@ -150,6 +156,9 @@ final class StudioModel {
     @ObservationIgnored private var clock: PlaybackClock?
     @ObservationIgnored private var playStart = 0.0
     @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingSave: PendingSave?
+    /// One line for every film, so files are always written in order.
+    nonisolated private static let writer = DispatchQueue(label: "animatrix.save", qos: .utility)
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     @ObservationIgnored private var thumbnailVersions: [UUID: Int] = [:]
 
@@ -176,6 +185,7 @@ final class StudioModel {
         scrubsSound = Settings.load("scrubsSound") ?? true
         savedRigs = Settings.load("savedRigs") ?? []
         savedEffects = Settings.load("savedEffects") ?? []
+        quickShapes = Settings.load("quickShapes") ?? true
         savedVectors = document.vectors
         refreshThumbnails(document.drawingIDs)
         loadSounds()
@@ -598,7 +608,7 @@ final class StudioModel {
                 if let d = layer.exposure(at: frame)?.drawing, seen.insert(d).inserted { needed.append(d) }
             }
         }
-        renderer.prewarm(needed)
+        renderer.prewarm(Array(needed.prefix(document.layers.count + 24)))
         showsRest = false
         finishPen()
         deselectShapes()
@@ -606,8 +616,7 @@ final class StudioModel {
         let repeats = loops && !silently
         let clock = PlaybackClock(range: range, startFrame: start, fps: Double(document.fps) * speed, loops: repeats)
         self.clock = clock
-        // Sound plays at normal speed only; slowed down it would no longer be speech.
-        let heard = speed == 1 && !silently ? soundPlayer.play(document, sounds, range: range, from: clock.startFrame, loops: repeats) : nil
+        let heard = silently ? nil : soundPlayer.play(document, sounds, range: range, from: clock.startFrame, loops: repeats, speed: speed)
         playStart = heard ?? CACurrentMediaTime()
         droppedFrames = 0
         isPlaying = true
@@ -633,6 +642,27 @@ final class StudioModel {
         if frame != currentFrame {
             currentFrame = frame
             canvasChanged()
+        }
+        warmAhead()
+    }
+
+    /// Unpacks the next second of drawings a few at a time, so long films start at once and don't stutter.
+    private func warmAhead() {
+        let range = document.activeRange, layers = document.layers.filter(\.isVisible)
+        var left = 2, seen = 0, last: [UUID?] = Array(repeating: nil, count: layers.count)
+        for step in 1...max(1, document.fps) {
+            var frame = currentFrame + step
+            if frame > range.last { if loops { frame = range.first + (frame - range.last - 1) % range.count } else { return } }
+            for (i, layer) in layers.enumerated() {
+                guard let d = layer.exposure(at: frame)?.drawing, last[i] != d else { continue }
+                last[i] = d
+                seen += 1
+                if seen > renderer.readyLimit { return }
+                if renderer.isReady(d) { continue }
+                renderer.prewarm([d])
+                left -= 1
+                if left == 0 { return }
+            }
         }
     }
 
@@ -755,11 +785,13 @@ final class StudioModel {
 
     // MARK: Motion
 
-    var motionTarget: MotionTarget { editsCamera && document.camera != nil ? .camera : .layer(activeLayerID) }
+    var motionTarget: MotionTarget { editsCamera && document.camera != nil ? .camera(chosenCamera) : .layer(activeLayerID) }
+    /// The camera being edited, or nil for the first one.
+    var chosenCamera: UUID? { document.camera(activeCameraID) == nil ? nil : activeCameraID }
 
     func motion(of target: MotionTarget) -> Motion {
         switch target {
-        case .camera: return document.camera?.motion ?? Motion()
+        case .camera(let id): return document.camera(id)?.motion ?? Motion()
         case .rig(let id): return document.rigIndex(id).map { document.rigs![$0].asMotion } ?? Motion()
         case .effect(let owner, let id): return document.effects(of: owner).first { $0.id == id }?.asMotion ?? Motion()
         case .layer(let id): return document.index(of: id).flatMap { document.layers[$0].motion } ?? Motion()
@@ -797,9 +829,8 @@ final class StudioModel {
                 var m = doc.rigs![i].asMotion
                 change(&m)
                 doc.rigs![i].retime(m)
-            case .camera:
-                guard doc.camera != nil else { return }
-                change(&doc.camera!.motion)
+            case .camera(let id):
+                doc.editCamera(id) { change(&$0.motion) }
             case .layer(let id):
                 guard let i = doc.index(of: id) else { return }
                 var m = doc.layers[i].motion ?? Motion()
@@ -841,7 +872,7 @@ final class StudioModel {
         }
         let pivot = restingPivot
         editMotion("Move", of: target, live: live) {
-            if $0.isEmpty, target != .camera {
+            if $0.isEmpty, !target.isCamera {
                 $0.pivotX = pivot.x
                 $0.pivotY = pivot.y
             }
@@ -870,7 +901,9 @@ final class StudioModel {
     /// Picks the row being animated, from a tap on its keys.
     func activate(_ target: MotionTarget) {
         switch target {
-        case .camera: editsCamera = true
+        case .camera(let id):
+            editsCamera = true
+            activeCameraID = id
         case .effect(let owner, _):
             stylesPicture = owner == .picture
             if case .layer(let id) = owner { activate(id) }
@@ -886,13 +919,47 @@ final class StudioModel {
 
     func addCamera(width: Int, height: Int) {
         edit("Add Camera") { $0.camera = Camera(width: width, height: height) }
+        activeCameraID = nil
         editsCamera = true
         tool = .move
     }
-    func removeCamera() { edit("Remove Camera") { $0.camera = nil } }
+    /// Another camera, starting from what the film shows right now.
+    func addAnotherCamera() {
+        guard let first = document.camera else { return }
+        let taken = Set((document.moreCameras ?? []).map(\.name))
+        let name = (2...).lazy.map { "Camera \($0)" }.first { !taken.contains($0) }!
+        var made = Camera(width: first.width, height: first.height)
+        if let pose = document.viewPose(at: Double(currentFrame)), pose != Pose() { made.motion.set(pose, at: currentFrame) }
+        let extra = ExtraCamera(name: name, camera: made)
+        edit("Add Camera") { $0.moreCameras = ($0.moreCameras ?? []) + [extra] }
+        activeCameraID = extra.id
+        editsCamera = true
+        tool = .move
+    }
+    func removeCamera(_ id: UUID?) { edit("Remove Camera") { $0.removeCamera(id) } }
+    func renameCamera(_ id: UUID, _ name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        edit("Rename Camera") { if let i = $0.moreCameras?.firstIndex(where: { $0.id == id }) { $0.moreCameras![i].name = name } }
+    }
+    /// The film sees through this camera from the playhead on.
+    func switchCamera(to id: UUID?) {
+        stop()
+        let frame = currentFrame
+        edit("Switch Camera") { $0.cut(to: id, at: frame) }
+    }
+    func editCut(_ id: UUID, _ name: String, _ change: (inout CameraCut) -> Void) {
+        edit(name) { if let i = $0.cameraCuts?.firstIndex(where: { $0.id == id }) { change(&$0.cameraCuts![i]) } }
+    }
+    func removeCut(_ id: UUID) {
+        edit("Remove Switch") {
+            $0.cameraCuts?.removeAll { $0.id == id }
+            $0.cameraCuts = $0.usedCuts.isEmpty ? nil : $0.usedCuts
+        }
+    }
     func editCamera(_ name: String, live: Bool = false, _ change: (inout Camera) -> Void) {
-        guard document.camera != nil else { return }
-        if live { editLive { change(&$0.camera!) } } else { edit(name) { change(&$0.camera!) } }
+        let id = chosenCamera
+        if live { editLive { $0.editCamera(id, change) } } else { edit(name) { $0.editCamera(id, change) } }
     }
 
     // MARK: Layers
@@ -1029,36 +1096,65 @@ final class StudioModel {
             try? await Task.sleep(for: .seconds(2))
             guard let self, !Task.isCancelled else { return }
             // Saving takes a moment, so never interrupt playback for it.
-            if isPlaying { scheduleSave() } else { saveNow() }
+            if isPlaying { scheduleSave() } else { saveQuietly() }
         }
     }
 
-    func saveNow() {
-        saveTask?.cancel()
+    /// Files being written in the background.
+    private final class PendingSave {
+        let drawings: [UUID]
+        let vectors: [UUID: VectorArt]
+        var problem: Error?
+        init(drawings: [UUID], vectors: [UUID: VectorArt]) { self.drawings = drawings; self.vectors = vectors }
+    }
+
+    /// Saves without holding up the pencil: only the picture for the gallery is drawn here.
+    private func saveQuietly() {
+        finishPendingSave()
         guard saveState != .saved else { return }
         saveState = .saving
-        let changed = renderer.takeUnsaved()
-        let vectors = document.vectors.filter { savedVectors[$0.key] != $0.value }
-        let thumbnail = renderer.image(document, frame: document.activeRange.first).flatMap { image -> Data? in
-            let scale = min(1, 640 / CGFloat(max(image.width, image.height)))
-            let size = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 1
-            return UIGraphicsImageRenderer(size: size, format: format).pngData { _ in
-                UIImage(cgImage: image).draw(in: CGRect(origin: .zero, size: size))
-            }
-        }
+        let changed = renderer.takeUnsaved(), vectors = document.vectors.filter { savedVectors[$0.key] != $0.value }
+        let image = renderer.image(document, frame: document.activeRange.first)
         canvasChanged()
-        do {
-            try store.save(document, changed: changed, vectors: vectors, codecTag: renderer.codec.tag, thumbnail: thumbnail)
-            savedVectors.merge(vectors) { $1 }
-            saveState = .saved
-            onSave?()
-        } catch {
-            renderer.markUnsaved(changed.keys)
-            saveState = .failed
-            show("Could not save: \(error.localizedDescription)")
+        let job = PendingSave(drawings: Array(changed.keys), vectors: vectors)
+        pendingSave = job
+        let doc = document, store = store, tag = renderer.codec.tag
+        Self.writer.async { [weak self] in
+            do { try store.save(doc, changed: changed, vectors: vectors, codecTag: tag, thumbnail: image.flatMap(Self.thumbnail)) } catch { job.problem = error }
+            DispatchQueue.main.async { MainActor.assumeIsolated { if let self, self.pendingSave === job { self.finishPendingSave() } } }
         }
+    }
+
+    /// Waits for a background save, if there is one, and notes how it went.
+    private func finishPendingSave() {
+        guard let job = pendingSave else { return }
+        Self.writer.sync {}
+        pendingSave = nil
+        if let problem = job.problem {
+            renderer.markUnsaved(job.drawings)
+            saveState = .failed
+            show("Could not save: \(problem.localizedDescription)")
+        } else {
+            savedVectors.merge(job.vectors) { $1 }
+            // Anything drawn since then is waiting for its own save.
+            if saveState == .saving { saveState = .saved }
+            onSave?()
+        }
+    }
+
+    nonisolated private static func thumbnail(_ image: CGImage) -> Data? {
+        let scale = min(1, 640 / CGFloat(max(image.width, image.height)))
+        let size = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).pngData { _ in UIImage(cgImage: image).draw(in: CGRect(origin: .zero, size: size)) }
+    }
+
+    /// Saves before going on, for closing a film or changing scene.
+    func saveNow() {
+        saveTask?.cancel()
+        saveQuietly()
+        finishPendingSave()
     }
 }
 

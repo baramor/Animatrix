@@ -62,6 +62,55 @@ final class StudioUITests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
+    /// Hold still at the end of a stroke, on a painted and a vector layer.
+    func testQuickShape() {
+        app.buttons["Brushes"].tap()
+        app.buttons["Ink Pen"].tap()
+        app.buttons["Close Brushes"].tap()
+        app.buttons["Layers"].firstMatch.tap()
+        let said = app.staticTexts["Line"]
+        at(0.25, 0.25).press(forDuration: 0.05, thenDragTo: at(0.6, 0.5), withVelocity: .default, thenHoldForDuration: 1.2)
+        XCTAssertTrue(said.waitForExistence(timeout: 3), "a held stroke snaps to a line")
+        shot("quickshape")
+        app.buttons["Undo"].tap()
+        XCTAssertTrue(app.buttons["Redo"].isEnabled)
+        app.buttons["Layers"].firstMatch.tap()
+        app.buttons["Add layer"].firstMatch.tap()
+        app.buttons["Vector Layer"].tap()
+        app.buttons["Close Layers"].tap()
+        XCTAssertTrue(said.waitForNonExistence(timeout: 8))
+        at(0.3, 0.55).press(forDuration: 0.05, thenDragTo: at(0.65, 0.3), withVelocity: .default, thenHoldForDuration: 1.2)
+        XCTAssertTrue(said.waitForExistence(timeout: 3), "vector strokes snap too")
+        // Gestures work again afterwards.
+        app.otherElements["Canvas"].firstMatch.tap(withNumberOfTaps: 1, numberOfTouches: 2)
+        XCTAssertTrue(app.buttons["Redo"].isEnabled, "two-finger tap still undoes")
+    }
+
+    func testTwoCameras() {
+        app.buttons["Layers"].firstMatch.tap()
+        app.buttons["Motion"].firstMatch.tap()
+        app.buttons["Camera"].firstMatch.tap()
+        app.buttons["Add Camera"].tap()
+        let more = app.buttons["addAnotherCamera"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        for _ in 0..<5 { app.buttons["Forward one frame"].tap() }
+        more.tap()
+        app.sliders["Zoom"].firstMatch.adjust(toNormalizedSliderPosition: 0.55)
+        app.buttons["Switch to Camera 2 here"].firstMatch.tap()
+        shot("two_cameras")
+        at(0.9, 0.6).press(forDuration: 0.05, thenDragTo: at(0.9, 0.1))
+        at(0.9, 0.6).press(forDuration: 0.05, thenDragTo: at(0.9, 0.1))
+        shot("camera_switches")
+        XCTAssertTrue(app.staticTexts["Camera switches"].exists)
+        app.buttons["Look through camera"].firstMatch.tap()
+        app.buttons["Back one frame"].tap()
+        app.buttons["Play"].tap()
+        sleep(1)
+        app.buttons["Stop"].tap()
+        shot("two_cameras_through")
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
     func testVectorShapes() {
         app.buttons["Add layer"].firstMatch.tap()
         app.buttons["Vector Layer"].tap()

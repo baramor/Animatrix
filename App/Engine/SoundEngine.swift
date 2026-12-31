@@ -65,6 +65,10 @@ final class SoundPlayer {
 
     private var engine = AVAudioEngine()
     private var player = AVAudioPlayerNode()
+    /// Slower and faster playback go through a stretcher that keeps the pitch.
+    private var stretched = AVAudioPlayerNode()
+    private var stretcher = AVAudioUnitTimePitch()
+    private(set) var isStretching = false
     private let format = AVAudioFormat(standardFormatWithSampleRate: Sound.rate, channels: 2)!
     private var isWired = false
     private var mix: (key: Key, left: [Float], right: [Float])?
@@ -115,6 +119,8 @@ final class SoundPlayer {
         // Rebuild from scratch next time rather than trust a half-started engine.
         engine = AVAudioEngine()
         player = AVAudioPlayerNode()
+        stretched = AVAudioPlayerNode()
+        stretcher = AVAudioUnitTimePitch()
         isWired = false
         return false
     }
@@ -129,6 +135,10 @@ final class SoundPlayer {
             if !isWired {
                 engine.attach(player)
                 engine.connect(player, to: engine.mainMixerNode, format: format)
+                engine.attach(stretched)
+                engine.attach(stretcher)
+                engine.connect(stretched, to: stretcher, format: format)
+                engine.connect(stretcher, to: engine.mainMixerNode, format: format)
                 isWired = true
             }
             if !engine.isRunning { engine.prepare(); try? engine.start() }
@@ -139,7 +149,7 @@ final class SoundPlayer {
     private func sample(_ frame: Int, _ fps: Int) -> Int { Int((Double(frame) / Double(fps) * Sound.rate).rounded()) }
 
     /// Starts sound and returns the moment, on the screen's clock, when it will be heard.
-    func play(_ doc: AnimDocument, _ sounds: [String: Sound], range: FrameRange, from frame: Int, loops: Bool) -> Double? {
+    func play(_ doc: AnimDocument, _ sounds: [String: Sound], range: FrameRange, from frame: Int, loops: Bool, speed: Double = 1) -> Double? {
         guard doc.audioTracks.contains(where: { !$0.isMuted && !$0.clips.isEmpty }) else { return nil }
         mixNow(doc, sounds)
         let a = sample(range.first, doc.fps), b = sample(range.last + 1, doc.fps), at = sample(frame, doc.fps)
@@ -148,11 +158,24 @@ final class SoundPlayer {
         var when = 0.0
         let isPlaying = guarded {
             player.stop()
-            player.scheduleBuffer(first)
-            if let whole { player.scheduleBuffer(whole, at: nil, options: .loops) }
+            stretched.stop()
+            isStretching = speed != 1
+            let node = isStretching ? stretched : player
+            if isStretching {
+                stretcher.reset()
+                stretcher.rate = Float(speed)
+            }
+            node.scheduleBuffer(first)
+            if let whole { node.scheduleBuffer(whole, at: nil, options: .loops) }
             guard engine.isRunning else { return }
-            when = CACurrentMediaTime() + 0.06
-            player.play(at: AVAudioTime(hostTime: AVAudioTime.hostTime(forSeconds: when)))
+            if isStretching {
+                // The stretcher has a clock of its own, so start now and allow for the time it takes to get going.
+                node.play()
+                when = CACurrentMediaTime() + AVAudioSession.sharedInstance().ioBufferDuration + stretcher.latency
+            } else {
+                when = CACurrentMediaTime() + 0.06
+                node.play(at: AVAudioTime(hostTime: AVAudioTime.hostTime(forSeconds: when)))
+            }
         }
         guard isPlaying, when > 0 else { return nil }
         // Wireless headphones can lag a good fraction of a second; the picture waits for them.
@@ -171,13 +194,21 @@ final class SoundPlayer {
             for c in 0..<2 { d[c][i] *= g; d[c][count - 1 - i] *= g }
         }
         _ = guarded {
+            stretched.stop()
             player.stop()
             player.scheduleBuffer(b)
             if engine.isRunning { player.play() }
         }
     }
 
-    func stop() { if isWired { _ = guarded { player.stop() } } }
+    func stop() { if isWired { _ = guarded { player.stop(); stretched.stop() } } }
+
+    /// Seconds of the film's sound used up since Play, for checking it keeps step.
+    var progress: Double? {
+        let node = isStretching ? stretched : player
+        guard isWired, node.isPlaying, let now = node.lastRenderTime, now.isSampleTimeValid, let t = node.playerTime(forNodeTime: now) else { return nil }
+        return Double(t.sampleTime) / t.sampleRate
+    }
 
     func shutDown() {
         task?.cancel()

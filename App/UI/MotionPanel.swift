@@ -13,12 +13,16 @@ struct MotionPanel: View {
                 Text("Camera").tag(true)
             }
             .pickerStyle(.segmented)
-            if model.editsCamera && model.document.camera == nil { NewCamera(model: model) } else { controls }
+            if model.editsCamera && model.document.camera == nil { NewCamera(model: model) } else {
+                if isCamera { CameraPicker(model: model) }
+                controls
+                if isCamera && model.document.moreCameras != nil { CameraCuts(model: model) }
+            }
         }
         .font(.subheadline)
     }
 
-    private var isCamera: Bool { model.motionTarget == .camera }
+    private var isCamera: Bool { model.motionTarget.isCamera }
 
     @ViewBuilder private var controls: some View {
         let motion = model.motion(of: model.motionTarget)
@@ -130,7 +134,7 @@ struct MotionPanel: View {
     }
 
     @ViewBuilder private var cameraOptions: some View {
-        if let camera = model.document.camera {
+        if let camera = model.document.camera(model.chosenCamera) {
             Toggle("Look through camera", isOn: $model.looksThroughCamera)
             Theme.line.frame(height: 1)
             LabeledSlider(title: "Handheld shake", value: Binding { camera.shake } set: { v in model.editCamera("Shake", live: true) { $0.shake = v } }, range: 0...120, curved: true,
@@ -140,7 +144,94 @@ struct MotionPanel: View {
                               format: { String(format: "%.1f a second", $0) }, onEnd: { model.endLiveEdit("Camera Shake") })
             }
             LabeledContent("Picture size") { Text(verbatim: "\(camera.width) × \(camera.height)").monospacedDigit() }
-            Button("Remove camera", role: .destructive) { model.removeCamera() }
+            Button("Remove camera", role: .destructive) { model.removeCamera(model.chosenCamera) }
+        }
+    }
+}
+
+/// Which camera is being moved, and a way to add more.
+private struct CameraPicker: View {
+    let model: StudioModel
+    @State private var renames = false
+    @State private var name = ""
+
+    var body: some View {
+        let cameras = model.document.cameras
+        HStack(spacing: 8) {
+            if cameras.count > 1 {
+                Menu {
+                    ForEach(cameras, id: \.id) { c in
+                        Button { model.activate(.camera(c.id)) } label: { if c.id == model.chosenCamera { Label(c.name, systemImage: "checkmark") } else { Text(c.name) } }
+                    }
+                    if model.chosenCamera != nil {
+                        Divider()
+                        Button("Rename…", systemImage: "pencil") { name = chosenName; renames = true }
+                    }
+                } label: {
+                    HStack { Text(chosenName).fontWeight(.semibold); Spacer(); Image(systemName: "chevron.up.chevron.down").font(.caption) }
+                        .padding(.horizontal, 12).frame(height: 36).background(Theme.raised, in: RoundedRectangle(cornerRadius: 9))
+                }
+                .accessibilityIdentifier("chooseCamera")
+            }
+            Button { model.addAnotherCamera() } label: {
+                Label(cameras.count > 1 ? "Add" : "Add Another Camera", systemImage: "plus").fontWeight(.medium)
+                    .frame(maxWidth: cameras.count > 1 ? nil : .infinity, minHeight: 36).padding(.horizontal, 12)
+                    .background(Theme.raised, in: RoundedRectangle(cornerRadius: 9))
+            }
+            .buttonStyle(PressStyle())
+            .accessibilityIdentifier("addAnotherCamera")
+        }
+        .alert("Rename Camera", isPresented: $renames) {
+            TextField("Name", text: $name)
+            Button("Cancel", role: .cancel) {}
+            Button("Rename") { if let id = model.chosenCamera { model.renameCamera(id, name) } }
+        }
+    }
+
+    private var chosenName: String { model.document.cameras.first { $0.id == model.chosenCamera }?.name ?? "Camera" }
+}
+
+/// When the film changes from one camera to another.
+private struct CameraCuts: View {
+    let model: StudioModel
+
+    private func name(_ id: UUID?) -> String { model.document.cameras.first { $0.id == id }?.name ?? "Camera" }
+    private func title(_ glide: Int) -> String { glide == 0 ? "Cut" : "Glide \(glide) frame\(glide == 1 ? "" : "s")" }
+
+    var body: some View {
+        let cuts = model.document.usedCuts, chosen = model.chosenCamera
+        let isLive = model.document.liveCamera(at: model.currentFrame) == chosen
+        VStack(alignment: .leading, spacing: 10) {
+            Theme.line.frame(height: 1)
+            Text("Camera switches").fontWeight(.semibold)
+            Button { model.switchCamera(to: chosen) } label: {
+                Label(isLive ? "\(name(chosen)) is live here" : "Switch to \(name(chosen)) here", systemImage: isLive ? "video.fill" : "arrow.triangle.branch")
+                    .fontWeight(.medium).frame(maxWidth: .infinity, minHeight: 36)
+                    .background(Theme.raised, in: RoundedRectangle(cornerRadius: 9))
+            }
+            .buttonStyle(PressStyle()).disabled(isLive)
+            .accessibilityIdentifier("switchHere")
+            if cuts.isEmpty {
+                Text("Your film starts with Camera 1. Go to a frame, choose another camera, and switch to it there.")
+                    .font(.caption).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(cuts) { cut in
+                HStack(spacing: 8) {
+                    Button { model.stop(); model.go(to: cut.frame) } label: {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(name(cut.camera)).lineLimit(1)
+                            Text(verbatim: "From frame \(cut.frame + 1)").font(.caption).foregroundStyle(Theme.dim).monospacedDigit()
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                    Menu(title(cut.glide)) {
+                        ForEach(Array(Set([0, 6, 12, 24, 48, cut.glide])).sorted(), id: \.self) { n in Button(title(n)) { model.editCut(cut.id, "Camera Switch") { $0.glide = n } } }
+                    }
+                    .font(.footnote)
+                    IconButton(title: "Remove switch at frame \(cut.frame + 1)", symbol: "xmark", size: 30) { model.removeCut(cut.id) }
+                }
+            }
         }
     }
 }
@@ -292,7 +383,7 @@ private struct GraphEditor: View {
                     }
                     guard let held, let v = frozen, hypot(d.translation.width, d.translation.height) > 2 else { return }
                     let value = v.high - Double(d.location.y / g.size.height) * (v.high - v.low)
-                    let isCamera = model.motionTarget == .camera
+                    let isCamera = model.motionTarget.isCamera
                     model.editMotion("Graph", of: model.motionTarget, live: true) { m in
                         guard let i = m.keys.firstIndex(where: { $0.id == held }) else { return }
                         m.keys[i].pose[keyPath: channel.path] = channel.clamp(value)

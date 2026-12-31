@@ -22,6 +22,9 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     private var shown: MTLTexture?
 
     private var touch: UITouch?
+    // A stroke snapped to a clean shape; see CanvasView+Quick.swift.
+    var quick: QuickHold?
+    var quickPath = QuickPath()
     private var action = Action.none
     private var builder: StrokeBuilder?
     var strokeDirty = false
@@ -50,7 +53,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     private let trailKeys = CAShapeLayer()
     private let pivotMark = CAShapeLayer()
     private var boxCache: (drawing: UUID, tiles: Int, box: CGRect?)?
-    private var strokeBrush: Brush?
+    var strokeBrush: Brush?
     /// Smudge and blur change the live picture directly, so there is nothing to preview.
     private var isSmearing = false
     private let guideLines = CAShapeLayer()
@@ -188,6 +191,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
 
     private func draw() {
         model.tick()
+        if canQuickShape { checkForHold() }
         if strokeDirty, isSmearing {
             strokeDirty = false
             model.compositeDirty = true
@@ -243,7 +247,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
             handles.path = dotPath(corners + [turnKnob(corners)], 6)
         } else if model.document.camera != nil, !model.looksThroughCamera {
             // The camera's frame stays faintly in view while drawing.
-            outline.path = boxPath(cameraCorners(), knob: false)
+            outline.path = boxPath(cameraCorners(live: true), knob: false)
         } else {
             outline.path = nil
         }
@@ -322,9 +326,12 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
 
     private var isMoving: Bool { model.tool == .move && !model.isPlaying && !model.looksThroughCamera }
 
-    private func cameraCorners() -> [CGPoint] {
-        guard let c = model.document.camera else { return [] }
-        let m = CGAffineTransform(c.matrix(at: Double(model.currentFrame), fps: model.document.fps, canvasWidth: Double(model.document.width), canvasHeight: Double(model.document.height)))
+    /// The frame of the camera being edited, or of whatever the film sees.
+    private func cameraCorners(live: Bool = false) -> [CGPoint] {
+        let doc = model.document
+        guard let c = doc.camera(live ? nil : model.chosenCamera) else { return [] }
+        let own = c.matrix(at: Double(model.currentFrame), fps: doc.fps, canvasWidth: Double(doc.width), canvasHeight: Double(doc.height))
+        let m = CGAffineTransform(live ? doc.viewMatrix(at: Double(model.currentFrame)) ?? own : own)
         let w = CGFloat(c.width), h = CGFloat(c.height)
         return [CGPoint.zero, CGPoint(x: w, y: 0), CGPoint(x: w, y: h), CGPoint(x: 0, y: h)].map { $0.applying(m.concatenating(view)) }
     }
@@ -403,7 +410,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         let top = midpoint(c[0], c[1]), bottom = midpoint(c[2], c[3])
         let d = max(1, hypot(top.x - bottom.x, top.y - bottom.y))
         // The camera often fills the screen, so its handle hangs inside the frame.
-        let reach: CGFloat = isMoving && model.motionTarget == .camera ? -34 : 34
+        let reach: CGFloat = isMoving && model.motionTarget.isCamera ? -34 : 34
         return CGPoint(x: top.x + (top.x - bottom.x) / d * reach, y: top.y + (top.y - bottom.y) / d * reach)
     }
 
@@ -479,6 +486,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let new = touches.first(where: { $0.type == .pencil }) ?? touches.first else { return }
         if let current = touch {
+            if quick != nil { evenOut(); return }
             // The pencil takes over from a resting hand; a second finger means a gesture.
             if current.type == .pencil { return }
             cancelAction()
@@ -488,6 +496,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         if isFinger && (!model.fingerDraws || (event?.touches(for: self)?.count ?? 1) > 1) { return }
         model.stop()
         touch = new
+        quickPath = QuickPath()
         begin(at: new.preciseLocation(in: self), new)
     }
 
@@ -608,7 +617,15 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         send(stamps)
     }
 
-    private func send(_ stamps: [Stamp]) {
+    /// Only freehand strokes snap. Perspective lines already straighten them.
+    private var canQuickShape: Bool {
+        guard model.quickShapes, quick == nil, touch != nil, !linesFollowGuides else { return false }
+        if case .stroke = vectorAction { return true }
+        if case .stroke = action { return !isSmearing }
+        return false
+    }
+
+    func send(_ stamps: [Stamp]) {
         let w = Double(model.document.width), h = Double(model.document.height)
         if isSmearing, let b = strokeBrush {
             let sides = model.symmetry.mirrored(Stamp(x: 0, y: 0, size: 1, angle: 0, flow: 1), width: w, height: h).count
@@ -621,6 +638,8 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     }
 
     private func move(_ touches: [UITouch]) {
+        if let last = touches.last, quick != nil { dragQuick(to: last.preciseLocation(in: self)); return }
+        if canQuickShape { for t in touches { quickPath.add(t.preciseLocation(in: self), sample(t)) } }
         if moveRig(touches) { return }
         if moveVector(touches) { return }
         guard let last = touches.last else { return }
@@ -689,8 +708,8 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         endVector()
         switch action {
         case .stroke:
-            if let tail = builder?.finish() { send(tail) }
-            if isSmearing { model.paint(strokeBrush?.kind == .blur ? "Blur" : "Smudge") { model.renderer.commitSmear(to: $0) } } else { commitStroke(model.isErasing ? "Erase" : "Brush Stroke") }
+            if quick == nil, let tail = builder?.finish() { send(tail) }
+            if isSmearing { model.paint(strokeBrush?.kind == .blur ? "Blur" : "Smudge") { model.renderer.commitSmear(to: $0) } } else { commitStroke(model.isErasing ? "Erase" : (quick == nil ? "Brush Stroke" : "QuickShape")) }
         case .shape(_, let from, let to):
             if hypot(to.x - from.x, to.y - from.y) > 1 { commitStroke("Shape") } else { model.renderer.endPreview(); model.canvasChanged() }
         case .lasso:
@@ -730,6 +749,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     private func reset() {
         action = .none
         isSmearing = false
+        endQuick()
         clearGuide()
         builder = nil
         strokeDirty = model.penShape != nil

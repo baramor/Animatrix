@@ -555,6 +555,170 @@ enum SelfTest {
                 check("restyling a mouth shows", r.pixels(m.document, frame: 1) != shown)
             }
 
+            // QuickShape on the canvas: rest at the end of a rough circle, resize it, then even it out.
+            do {
+                let page = AnimDocument.new(name: "Quick", width: 600, height: 400, fps: 12)
+                try store.save(page, changed: [:], codecTag: 1)
+                let q = try StudioModel(loaded: store.load(page.id, codecTag: 1), store: store)
+                q.brushID = Brush.presets[2].id
+                q.addLayer(vector: true)
+                let view = CanvasUIView(model: q)
+                view.frame = CGRect(x: 0, y: 0, width: 640, height: 440)
+                view.layoutIfNeeded()
+                func rest(on points: [CGPoint]) async throws {
+                    view.endQuick()
+                    view.quickPath = QuickPath()
+                    view.vectorAction = .stroke
+                    view.vectorBrush = q.brush
+                    for p in points { view.quickPath.add(p, StrokeSample(position: view.canvasPoint(p), pressure: 0.6)) }
+                    view.checkForHold()
+                    check("quickshape: waits for the pencil to rest", view.quick == nil)
+                    try await Task.sleep(for: .milliseconds(600))
+                    view.checkForHold()
+                }
+                let oval = (0...60).map { n -> CGPoint in let t = Double(n) / 60 * 6.1, r = 1 + 0.03 * sin(t * 5); return CGPoint(x: 320 + 150 * r * cos(t), y: 220 + 90 * r * sin(t)) }
+                try await rest(on: oval)
+                check("quickshape: a rough oval becomes an ellipse", view.quick?.shape.name == "Ellipse", view.quick?.shape.name ?? "nothing")
+                check("quickshape: other gestures pause", view.gestureRecognizers?.allSatisfy { !$0.isEnabled } == true)
+                func width() -> Double { view.quickVector()?.bounds.map { Double($0.width) } ?? 0 }
+                let before = width(), from = oval[60]
+                view.dragQuick(to: CGPoint(x: 320 + (from.x - 320) * 1.3, y: 220 + (from.y - 220) * 1.3))
+                check("quickshape: dragging resizes", abs(width() / before - 1.3) < 0.02, "\(before) \(width())")
+                view.evenOut()
+                check("quickshape: a second finger evens it", view.quick?.shown.name == "Circle")
+                view.endVector()
+                view.endQuick()
+                let made = q.activeArt?.shapes.last?.bounds ?? .null
+                check("quickshape: a vector circle is left", made.width > 0 && abs(made.width / made.height - 1) < 0.02 && view.gestureRecognizers?.allSatisfy(\.isEnabled) == true, "\(made)")
+                try await rest(on: [CGPoint(x: 100, y: 100), CGPoint(x: 101, y: 101)])
+                check("quickshape: a dot stays a dot", view.quick == nil)
+                view.cancelVector()
+                // Painted: the clean shape lands where it was drawn, on both sides of a mirror.
+                q.addLayer()
+                q.color = RGBA(r: 0, g: 0, b: 0)
+                let square = QuickShape(figure: .polygon([.init(x: 100, y: 100), .init(x: 200, y: 100), .init(x: 200, y: 200), .init(x: 100, y: 200)]))
+                let stamps = square.stamps(brush: q.brush, pressure: 1)
+                q.paint("QuickShape") { id in
+                    q.renderer.beginStroke()
+                    q.renderer.add(stamps, brush: q.brush)
+                    return q.renderer.commitStroke(to: id, paint: q.currentPaint)
+                }
+                let box = q.activeExposure.flatMap { q.renderer.bounds(of: $0.drawing) } ?? .null
+                check("quickshape: paints a square", abs(box.midX - 150) < 1.5 && abs(box.midY - 150) < 1.5 && box.width > 100 && box.width < 100 + q.brush.size + 4, "\(box)")
+                q.soundPlayer.shutDown()
+            }
+
+            // Two cameras: a cut, a glide, and the exported picture following them.
+            do {
+                var page = AnimDocument.new(name: "Cameras", width: 600, height: 400, fps: 12)
+                page.background = RGBA(r: 1, g: 1, b: 1)
+                page.layers[0].holdLast(through: 23)
+                try store.save(page, changed: [:], codecTag: 1)
+                let c = try StudioModel(loaded: store.load(page.id, codecTag: 1), store: store)
+                c.color = RGBA(r: 1, g: 0, b: 0)
+                c.brushID = Brush.presets[2].id
+                c.paint("Left") { id in
+                    c.renderer.beginStroke()
+                    c.renderer.add(ShapeKind.rectangle.stamps(from: CGPoint(x: 1, y: 1), to: CGPoint(x: 299, y: 399), even: false, brush: c.brush), brush: c.brush)
+                    return c.renderer.commitStroke(to: id, paint: c.currentPaint)
+                }
+                c.fill(at: CGPoint(x: 150, y: 200))
+                c.addCamera(width: 200, height: 200)
+                c.setPose { $0.x = -150 }
+                c.endLiveEdit("Move")
+                c.go(to: 8)
+                c.addAnotherCamera()
+                let two = c.chosenCamera
+                check("cameras: a new one starts at the current view", two != nil && c.currentPose.x == -150 && c.document.liveCamera(at: 8) == nil)
+                c.setPose { $0.x = 150 }
+                c.endLiveEdit("Move")
+                c.switchCamera(to: two)
+                func middle(_ frame: Int) -> [Int] {
+                    guard let image = c.renderer.image(c.document, frame: frame), let d = image.dataProvider?.data as Data? else { return [] }
+                    let i = image.height / 2 * image.bytesPerRow + image.width / 2 * 4
+                    return d[i..<i + 3].map { Int($0) }
+                }
+                check("cameras: the film cuts", middle(7) == [255, 0, 0] && middle(8) == [255, 255, 255], "\(middle(7)) \(middle(8))")
+                if let cut = c.document.cameraCuts?.first { c.editCut(cut.id, "Glide") { $0.glide = 10 } }
+                check("cameras: the film glides", middle(8) == [255, 0, 0] && middle(18) == [255, 255, 255], "\(middle(8)) \(middle(18))")
+                c.saveNow()
+                let back = try store.load(page.id, codecTag: 1).document
+                check("cameras: saved with the film", back.moreCameras == c.document.moreCameras && back.cameraCuts == c.document.cameraCuts && back.cameraCuts?.count == 1)
+                c.removeCamera(two)
+                check("cameras: removing one leaves the rest", c.document.cameras.count == 1 && c.document.cameraCuts == nil && c.chosenCamera == nil && middle(20) == [255, 0, 0])
+                c.undo()
+                check("cameras: undo brings it back", c.document.cameras.count == 2 && c.document.cameraCuts?.count == 1)
+                c.soundPlayer.shutDown()
+            }
+
+            // A big film: 30 layers and 600 drawings at full HD.
+            do {
+                let clock = ContinuousClock()
+                func ms(_ d: Duration) -> Double { (Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15).rounded() }
+                var page = AnimDocument.new(name: "Big film", width: 1920, height: 1080, fps: 24)
+                let seed = try StudioModel(loaded: ProjectStore.Loaded(document: AnimDocument.new(name: "Marks", width: 1920, height: 1080, fps: 24), tiles: [:], lostDrawings: 0, usedBackup: false), store: store)
+                seed.brushID = Brush.presets[2].id
+                var art: [TileMap] = []
+                for n in 0..<8 {
+                    seed.color = RGBA(r: Double(n) / 8, g: 0.4, b: 1 - Double(n) / 8)
+                    let at = Double(200 + n * 180)
+                    seed.paint("Mark") { id in
+                        seed.renderer.beginStroke()
+                        seed.renderer.add(ShapeKind.ellipse.stamps(from: CGPoint(x: at, y: 200), to: CGPoint(x: at + 300, y: 900), even: false, brush: seed.brush), brush: seed.brush)
+                        return seed.renderer.commitStroke(to: id, paint: seed.currentPaint)
+                    }
+                    art.append(seed.activeExposure.flatMap { seed.renderer.tiles[$0.drawing] } ?? [:])
+                }
+                var tiles: [UUID: TileMap] = [:]
+                let blankLayer = page.layers[0]
+                page.layers = (0..<30).map { l in
+                    var layer = blankLayer
+                    layer.id = UUID()
+                    layer.name = "Layer \(l + 1)"
+                    layer.opacity = l % 3 == 0 ? 0.7 : 1
+                    layer.exposures = (0..<20).map { e in
+                        let x = Exposure(drawing: UUID(), start: e * 3, length: 3)
+                        tiles[x.drawing] = art[(l + e) % art.count]
+                        return x
+                    }
+                    return layer
+                }
+                let saving = try clock.measure { try store.save(page, changed: tiles, codecTag: 1) }
+                var loaded: ProjectStore.Loaded?
+                let opening = try clock.measure { loaded = try store.load(page.id, codecTag: 1) }
+                check("big film: everything comes back", loaded?.tiles.count == 600 && loaded?.lostDrawings == 0, "saved in \(ms(saving)) ms, read in \(ms(opening)) ms")
+                let b = try StudioModel(loaded: loaded!, store: store), g = b.renderer
+                b.activate(page.layers[27].id)
+                func draw() -> MTLTexture { g.composite(b.document, frame: 0, activeLayer: b.activeLayerID, onion: b.onion, wait: true) }
+                _ = draw()
+                var fresh = Duration.zero, quick = Duration.zero
+                for _ in 0..<10 { g.forgetUnder(); fresh += clock.measure { _ = draw() } }
+                g.forgetUnder()
+                let whole = g.read(draw())
+                _ = draw()
+                let had = g.shortcuts
+                for _ in 0..<10 { quick += clock.measure { _ = draw() } }
+                check("big film: layers underneath are kept", g.shortcuts == had + 10 && g.read(draw()) == whole, "\(ms(fresh) / 10) ms before, \(ms(quick) / 10) ms now")
+                let below = b.document.layers[3].id
+                b.setOpacity(0.2, of: below)
+                b.endLiveEdit("Opacity")
+                let faded = g.read(draw())
+                _ = draw(); _ = draw()
+                let kept = g.read(draw())
+                g.forgetUnder()
+                check("big film: a change underneath shows", faded != whole && kept == faded && g.read(draw()) == faded)
+                b.go(to: 3)
+                let starting = clock.measure { b.play(silently: true) }
+                for _ in 0..<60 { b.tick(); try await Task.sleep(for: .milliseconds(8)) }
+                check("big film: plays", b.isPlaying && b.currentFrame > 3, "started in \(ms(starting)) ms, frame \(b.currentFrame), \(b.droppedFrames) dropped")
+                b.stop()
+                b.edit("Rename") { $0.layers[0].name = "Changed" }
+                b.saveNow()
+                check("big film: saves", b.saveState == .saved && store.document(page.id)?.layers[0].name == "Changed")
+                b.soundPlayer.shutDown()
+                seed.soundPlayer.shutDown()
+            }
+
             // A film of three scenes: red, blue, then a small green one, told apart by their backgrounds.
             do {
                 var first = AnimDocument.new(name: "Scenes", width: 400, height: 200, fps: 10)
@@ -705,6 +869,29 @@ enum SelfTest {
             m.go(to: 0)
             m.togglePlayback()
             // Starting the sound hardware takes a moment, and the picture waits for it.
+            for _ in 0..<40 where m.currentFrame == 0 { try await Task.sleep(for: .milliseconds(50)); m.tick() }
+            // Slower and faster sound uses up the film at the same rate as the picture.
+            for speed in [0.5, 2.0] {
+                m.stop()
+                m.speed = speed
+                m.go(to: 0)
+                m.loops = false
+                m.play()
+                var worst = 0.0, looks = 0
+                for _ in 0..<(speed < 1 ? 60 : 12) {
+                    try await Task.sleep(for: .milliseconds(50))
+                    m.tick()
+                    guard m.isPlaying, m.currentFrame > 2, let heard = m.soundPlayer.progress else { continue }
+                    looks += 1
+                    worst = max(worst, abs(heard - (Double(m.currentFrame) + 0.5) / Double(m.document.fps)))
+                }
+                check("sound keeps step at \(speed)x", m.soundPlayer.isStretching && looks > 2 && worst < 0.25 * max(1, speed), "off by \(worst) s at most, \(looks) looks")
+            }
+            m.stop()
+            m.speed = 1
+            m.loops = true
+            m.go(to: 0)
+            m.togglePlayback()
             for _ in 0..<40 where m.currentFrame == 0 { try await Task.sleep(for: .milliseconds(50)); m.tick() }
             check("playback advances", m.isPlaying && m.currentFrame > 0, "frame \(m.currentFrame)")
             m.stop()

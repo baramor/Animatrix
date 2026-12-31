@@ -229,6 +229,7 @@ final class Renderer {
         dropOldVectors(keeping: 2)
         bent.removeAll()
         styled.removeAll()
+        forgetUnder()
         pool.empty()
     }
 
@@ -251,6 +252,15 @@ final class Renderer {
         cache[drawing] = Cached(texture: t, used: useCounter)
         return t
     }
+
+    /// True if a drawing is in memory, or there is nothing to load.
+    func isReady(_ drawing: UUID) -> Bool {
+        guard cache[drawing] == nil else { return true }
+        return tiles[drawing]?.isEmpty ?? true
+    }
+
+    /// How many drawings to have ready at once without pushing out the ones on screen.
+    var readyLimit: Int { max(4, cacheCapacity / 2) }
 
     /// Loads drawings ahead of playback, as far as memory allows.
     func prewarm(_ drawings: [UUID]) {
@@ -595,14 +605,33 @@ final class Renderer {
         var borrowed: [MTLTexture] = []
         defer { borrowed.forEach(pool.give) }
         var target = ping, spare = pong
+        // While one layer is being worked on, everything under it stays the same, so it is put together once and kept.
+        let below = space.isIdentity ? activeLayer.flatMap { doc.index(of: $0) } ?? 0 : 0
+        var underKey: UnderKey?, isKept = false, keepsNow = false
+        if below > 1, doc.layers[..<below].allSatisfy({ $0.id != liveLayer && $0.id != liveMask && $0.id != vectorSketch?.layer }) {
+            let layers = Array(doc.layers[..<below])
+            let key = UnderKey(layers: layers, art: layers.map { l in l.exposure(at: frame).flatMap { doc.vectors[$0.drawing] } }, rigs: doc.rigs, frame: frame, fps: doc.fps,
+                               background: background && !doc.transparentBackground ? doc.background : nil, effects: effects, restingRig: restingRig, revision: revision)
+            isKept = key == under?.key && under?.isFilled == true
+            // Copying costs a little, so wait until the same picture is asked for twice.
+            keepsNow = !isKept && key == under?.key
+            underKey = key
+        }
+        if let underKey, !isKept, !keepsNow { under = Under(key: underKey, texture: under?.texture ?? pool.take(width, height), isFilled: false) }
+        if underKey == nil { keepsNow = false }
+        if isKept, let t = under?.texture { (target, spare) = (t, ping) } else { isKept = false }
+        composites += 1
+        if isKept { shortcuts += 1 }
         run(wait: wait) { commands in
             let pass = MTLRenderPassDescriptor()
+            if !isKept {
             clear(pass, target)
             if background && !doc.transparentBackground {
                 let b = doc.background
                 pass.colorAttachments[0].clearColor = MTLClearColor(red: b.r, green: b.g, blue: b.b, alpha: 1)
             }
             commands.makeRenderCommandEncoder(descriptor: pass)?.endEncoding()
+            }
 
             @MainActor func blend(_ source: MTLTexture, clip: MTLTexture?, _ uniforms: LayerUniforms) {
                 var u = uniforms
@@ -610,9 +639,16 @@ final class Renderer {
                     $0.setBytes(&u, length: MemoryLayout<LayerUniforms>.stride, index: 0)
                 }
                 swap(&target, &spare)
+                // The kept picture is only ever read.
+                if isKept, spare === under?.texture { spare = pong }
             }
 
             for (i, layer) in doc.layers.enumerated() {
+                if isKept && i < below { continue }
+                if keepsNow, i == below, let t = under?.texture {
+                    fill(t, from: target, commands)
+                    under?.isFilled = true
+                }
                 if let onion, onion.isOn, layer.id == activeLayer, layer.isVisible {
                     let near = onionFrames(doc, layer, frame, onion)
                     for (skins, color) in [(near.previous, onion.previousColor), (near.next, onion.nextColor)] {
@@ -674,6 +710,28 @@ final class Renderer {
         return target
     }
 
+    /// Everything the picture under the active layer depends on.
+    private struct UnderKey: Equatable {
+        var layers: [AnimLayer]
+        var art: [VectorArt?]
+        var rigs: [Rig]?
+        var frame: Int, fps: Int
+        var background: RGBA?
+        var effects: Bool
+        var restingRig: UUID?
+        var revision: Int
+    }
+    private struct Under { var key: UnderKey; var texture: MTLTexture?; var isFilled: Bool }
+    private var under: Under?
+    /// How often a picture was needed, and how often most of it was already done.
+    private(set) var composites = 0
+    private(set) var shortcuts = 0
+    /// Forgets the kept picture, to compare with a fresh one.
+    func forgetUnder() {
+        if let t = under?.texture { pool.give(t) }
+        under = nil
+    }
+
     /// Shader values for a layer matrix, or nil if it is squashed to nothing.
     private func placement(_ m: CGAffineTransform) -> (axes: SIMD4<Float>, origin: SIMD4<Float>)? {
         if m.isIdentity { return (SIMD4(1, 0, 0, 1), SIMD4(0, 0, 0, 1)) }
@@ -690,7 +748,7 @@ final class Renderer {
             picture = Self.makeTexture(device, camera.width, camera.height, .rgba8Unorm)
         }
         guard let picture else { return page }
-        let m = camera.matrix(at: Double(frame), fps: doc.fps, canvasWidth: Double(width), canvasHeight: Double(height))
+        let m = doc.viewMatrix(at: Double(frame)) ?? camera.matrix(at: Double(frame), fps: doc.fps, canvasWidth: Double(width), canvasHeight: Double(height))
         var u = CameraUniforms(axes: SIMD4(Float(m.a), Float(m.b), Float(m.c), Float(m.d)),
                                origin: SIMD4(Float(m.tx), Float(m.ty), 0, Float(hypot(m.a, m.b))))
         let pass = MTLRenderPassDescriptor()
@@ -973,7 +1031,7 @@ final class Renderer {
         return read(effects ? finish(page, doc, frame: frame, wait: true) : page)
     }
 
-    private func read(_ t: MTLTexture) -> [UInt8] {
+    func read(_ t: MTLTexture) -> [UInt8] {
         var px = [UInt8](repeating: 0, count: t.width * t.height * 4)
         px.withUnsafeMutableBytes { t.getBytes($0.baseAddress!, bytesPerRow: t.width * 4, from: MTLRegionMake2D(0, 0, t.width, t.height), mipmapLevel: 0) }
         return px

@@ -3,7 +3,15 @@ import Foundation
 /// Every timeline edit. Each one leaves exposures sorted and non-overlapping.
 extension AnimLayer {
     func exposureIndex(at frame: Int) -> Int? { exposures.firstIndex { $0.contains(frame) } }
-    func exposure(at frame: Int) -> Exposure? { exposures.first { $0.contains(frame) } }
+    /// Drawings are in order and never overlap, so halving the list finds one quickly in long films.
+    func exposure(at frame: Int) -> Exposure? {
+        var low = 0, high = exposures.count
+        while low < high {
+            let mid = (low + high) / 2
+            if exposures[mid].start <= frame { low = mid + 1 } else { high = mid }
+        }
+        return low > 0 && exposures[low - 1].contains(frame) ? exposures[low - 1] : nil
+    }
 
     /// Adds a drawing after the one at `frame`, pushing later drawings along.
     /// On an empty cell the drawing goes right there and nothing moves.
