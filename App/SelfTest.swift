@@ -185,7 +185,7 @@ enum SelfTest {
             }
             check("camera frames the subject", shot?.width == 300 && shot?.height == 200 && near(middle, green, 6), "\(middle)")
             m.editsCamera = false
-            m.removeCamera()
+            m.removeCamera(nil)
 
             // Vector layer: a filled square becomes a circle further right over 4 frames.
             m.go(to: 0)
