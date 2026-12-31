@@ -104,8 +104,10 @@ struct StudioView: View {
                     }
                 }
             }
-            .overlay(alignment: .bottom) { VStack(spacing: 8) { RigBar(model: model); VectorBar(model: model); SelectionBar(model: model) }.padding(.bottom, 16) }
+            .overlay(alignment: .bottom) { VStack(spacing: 8) { RigBar(model: model); SimplifyBar(model: model); VectorBar(model: model); SelectionBar(model: model) }.padding(.bottom, 16) }
+            .overlay(alignment: .top) { TextCard(model: model) }
             .overlay(alignment: .top) { notice }
+            .background { CopyKeys(model: model) }
             .overlay(alignment: .topLeading) { cameraBadge }
             .overlay(alignment: .topLeading) { modeBadge }
             .overlay(alignment: .bottomLeading) { if workspace.isFullScreen { fullScreenControls } }
@@ -317,6 +319,9 @@ struct SelectionBar: View {
     var body: some View {
         if model.selection != nil {
             HStack(spacing: 2) {
+                IconButton(title: "Copy selection", symbol: "doc.on.doc") { model.copySelection() }
+                IconButton(title: "Cut selection", symbol: "scissors") { model.cutSelection() }
+                IconButton(title: "Duplicate selection", symbol: "plus.square.on.square") { model.duplicateSelection() }
                 IconButton(title: "Flip left to right", symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right") { model.flipSelection(horizontal: true) }
                 IconButton(title: "Flip top to bottom", symbol: "arrow.up.and.down.righttriangle.up.righttriangle.down") { model.flipSelection(horizontal: false) }
                 IconButton(title: "Delete selection", symbol: "trash") { model.deleteSelection() }.keyboardShortcut(.delete, modifiers: [])
@@ -330,11 +335,21 @@ struct SelectionBar: View {
             .padding(5)
             .background(Theme.panel, in: RoundedRectangle(cornerRadius: 14))
             .shadow(color: .black.opacity(0.4), radius: 14, y: 5)
-        } else if model.tool == .lasso && !model.isVector {
-            Button("Select whole drawing") { model.selectAll() }
-                .keyboardShortcut("a")
+        } else if model.tool == .lasso || model.tool == .points && model.selectedShapes.isEmpty && model.simplifying == nil {
+            HStack(spacing: 4) {
+                if model.tool == .points {
+                    Button("Simplify Points") { model.startSimplify() }.padding(.horizontal, 8).frame(height: 40)
+                } else if !model.isVector {
+                    Button("Select whole drawing") { model.selectAll() }.keyboardShortcut("a").padding(.horizontal, 8).frame(height: 40)
+                }
+                if Clipboard.shared.canPaste {
+                    Button("Paste", systemImage: "doc.on.clipboard") { model.paste() }.padding(.horizontal, 8).frame(height: 40)
+                } else if model.isVector && model.tool == .lasso {
+                    Text("Circle shapes to pick them").foregroundStyle(Theme.dim).padding(.horizontal, 8)
+                }
+            }
                 .buttonStyle(PressStyle())
-                .padding(.horizontal, 16).frame(height: 44)
+                .padding(.horizontal, 8).frame(height: 48)
                 .background(Theme.panel, in: RoundedRectangle(cornerRadius: 14))
         }
     }

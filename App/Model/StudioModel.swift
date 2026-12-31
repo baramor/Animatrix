@@ -3,7 +3,7 @@ import QuartzCore
 import SwiftUI
 
 enum Tool: Hashable, CaseIterable {
-    case brush, eraser, fill, eyedropper, lasso, move, pen, points, line, rectangle, ellipse, bones, pose, weights
+    case brush, eraser, fill, eyedropper, lasso, move, pen, points, line, rectangle, ellipse, text, bones, pose, weights
 
     var title: String {
         switch self {
@@ -21,6 +21,7 @@ enum Tool: Hashable, CaseIterable {
         case .line: return "Line"
         case .rectangle: return "Rectangle"
         case .ellipse: return "Ellipse"
+        case .text: return "Text"
         }
     }
     var symbol: String {
@@ -39,6 +40,7 @@ enum Tool: Hashable, CaseIterable {
         case .line: return "line.diagonal"
         case .rectangle: return "rectangle"
         case .ellipse: return "circle"
+        case .text: return "textformat"
         }
     }
     var shortcut: KeyEquivalent {
@@ -57,6 +59,7 @@ enum Tool: Hashable, CaseIterable {
         case .line: return "l"
         case .rectangle: return "r"
         case .ellipse: return "o"
+        case .text: return "t"
         }
     }
     /// Only offered on vector layers.
@@ -89,6 +92,22 @@ struct Selection {
     var layer: UUID
     var bounds: CGRect
     var transform = CGAffineTransform.identity
+    /// It came from the clipboard, so it isn't part of the drawing yet.
+    var isPasted = false
+    /// The cell was empty, so putting it down makes a drawing.
+    var isNew = false
+}
+
+/// A shape just drawn, whose points can still be moved.
+struct ShapeDraft {
+    var shape: VShape
+    var pressure = 1.0
+    var brush: Brush
+    var paint: Paint
+    var frame: Int
+    /// On vector layers the shape is already there to edit.
+    var isVector = false
+    var isChanged = false
 }
 
 /// Everything about one open project. Views read it; the canvas draws from it.
@@ -124,7 +143,17 @@ final class StudioModel {
     var speed = 1.0
     private(set) var droppedFrames = 0
 
-    private(set) var selection: Selection?
+    var selection: Selection?
+    /// The last shape drawn, until something else changes.
+    var shapeDraft: ShapeDraft?
+    /// A painted shape whose points are being moved.
+    var quickEdit: ShapeDraft? { didSet { viewDirty = true } }
+    @ObservationIgnored var quickEditDirty = false
+    /// The text whose words are being typed.
+    var textEdit: UUID? { didSet { viewDirty = true } }
+    @ObservationIgnored var isNewText = false
+    var simplifying: SimplifyJob? { didSet { viewDirty = true } }
+    @ObservationIgnored var edgeOrigin: AnimLayer?
     var activeCameraID: UUID?
     /// The motion panel and move tool work on the camera instead of the active layer.
     var editsCamera = false { didSet { viewDirty = true } }
@@ -310,6 +339,7 @@ final class StudioModel {
 
     /// For sliders: changes show at once, and the whole drag becomes one undo step.
     func editLive(_ change: (inout AnimDocument) -> Void) {
+        finishQuickEdit()
         if editStart == nil { editStart = document }
         // Work on a copy: `change` may read the model, which is fatal while `document` itself is being modified.
         var next = document
@@ -332,7 +362,7 @@ final class StudioModel {
         canvasChanged()
     }
 
-    private func record(_ name: String, before: AnimDocument, after: AnimDocument, patches: [PixelPatch]) {
+    func record(_ name: String, before: AnimDocument, after: AnimDocument, patches: [PixelPatch]) {
         guard before != after || !patches.isEmpty else { return }
         let redrawn = Self.redrawn(before, after)
         document = after
@@ -346,6 +376,7 @@ final class StudioModel {
     }
 
     private func changed(_ drawings: [UUID]) {
+        shapeDraft = nil
         if activeLayer?.mask == nil { wantsMask = false }
         if document.perspective == nil { movesGuides = false }
         if document.camera == nil { editsCamera = false; looksThroughCamera = false }
@@ -353,6 +384,7 @@ final class StudioModel {
         soundPlayer.prepare(document, sounds)
         if selectedClipID != nil && selectedClip == nil { selectedClipID = nil }
         checkVectorSelection()
+        if let t = textEdit, activeArt?.index(of: t) == nil { textEdit = nil }
         if (tool.needsVector && !isVector) || (tool.needsRig && activeRig == nil) { tool = .brush }
         if let b = selectedBone, activeRig?.bone(b) == nil { selectedBone = nil }
         canUndo = history.canUndo
@@ -364,6 +396,9 @@ final class StudioModel {
     }
 
     func undo() {
+        if quickEdit != nil { cancelQuickEdit(); return }
+        if simplifying != nil { cancelSimplify(); return }
+        finishText()
         if selection != nil { cancelSelection(); return }
         if penShape != nil { undoPenPoint(); return }
         stop()
@@ -376,6 +411,8 @@ final class StudioModel {
     }
 
     func redo() {
+        if quickEdit != nil || simplifying != nil { return }
+        finishText()
         stop()
         guard selection == nil, let step = history.redo() else { return }
         for p in step.patches { renderer.apply(p, undo: false) }
@@ -412,8 +449,9 @@ final class StudioModel {
     }
 
     /// Runs a pixel change on the drawing under the playhead, creating the drawing if the cell is empty.
-    func paint(_ name: String, _ work: (UUID) -> PixelPatch?) {
-        guard let index = activeLayerIndex else { return }
+    @discardableResult
+    func paint(_ name: String, _ work: (UUID) -> PixelPatch?) -> Bool {
+        guard let index = activeLayerIndex else { return false }
         let before = document
         var after = document
         let drawing: UUID
@@ -425,9 +463,10 @@ final class StudioModel {
             drawing = UUID()
             after.layers[index].addDrawing(drawing, at: currentFrame, length: newDrawingLength)
         }
-        guard let patch = work(drawing) else { canvasChanged(); return }
+        guard let patch = work(drawing) else { canvasChanged(); return false }
         if !isErasing && !isMasking { noteColor() }
         record(name, before: before, after: after, patches: [patch])
+        return true
     }
 
     func noteColor() {
@@ -533,8 +572,12 @@ final class StudioModel {
     }
 
     func finishSelection() {
+        finishQuickEdit()
+        finishSimplify()
+        finishText()
         guard let s = selection else { return }
         selection = nil
+        if s.isPasted { putDown(s); return }
         if s.transform.isIdentity { renderer.cancelTransform(); canvasChanged(); return }
         guard let patch = renderer.commitTransform(s.transform, to: s.drawing) else { canvasChanged(); return }
         record("Transform", before: document, after: document, patches: [patch])
@@ -542,6 +585,7 @@ final class StudioModel {
 
     func deleteSelection() {
         guard let s = selection else { return }
+        if s.isPasted { cancelSelection(); return }
         selection = nil
         guard let patch = renderer.commitTransform(nil, to: s.drawing) else { canvasChanged(); return }
         record("Delete Selection", before: document, after: document, patches: [patch])
@@ -555,9 +599,9 @@ final class StudioModel {
     }
 
     private func toolChanged(from old: Tool) {
-        if old == .lasso { finishSelection() }
+        finishSelection()
         if old == .pen { finishPen() }
-        if old == .points { deselectShapes() }
+        if old == .points && tool != .text || old == .text && tool != .points { deselectShapes() }
         if tool.needsRig || tool == .move { showsRest = false }
         if tool.needsRig || tool.needsVector || tool == .move || tool == .lasso { wantsMask = false }
         movesGuides = false
@@ -575,6 +619,7 @@ final class StudioModel {
         finishSelection()
         finishPen()
         deselectShapes()
+        shapeDraft = nil
         currentFrame = frame
         canvasChanged()
     }
@@ -751,9 +796,40 @@ final class StudioModel {
     func retime(_ n: Int) { editActiveLayer("Retime Layer") { $0.retime(framesPerDrawing: n) } }
     func repeatCycle(_ n: Int) { editActiveLayer("Repeat Cycle") { $0.repeatCycle(times: n) } }
 
-    func resizeExposure(_ id: UUID, in layer: UUID, to length: Int) {
+    /// Drags one end of a drawing by whole frames from where it was, showing the result at once.
+    func dragEdge(_ id: UUID, in layer: UUID, isStart: Bool, by frames: Int, keepsOthers: Bool) {
+        if edgeOrigin == nil {
+            stop()
+            finishSelection()
+            finishPen()
+        }
         guard let i = document.index(of: layer), !document.layers[i].isLocked else { return }
-        edit("Change Hold") { $0.layers[i].setLength(of: id, to: length) }
+        let origin = edgeOrigin ?? document.layers[i]
+        guard origin.id == layer, let e = origin.exposures.first(where: { $0.id == id }) else { return }
+        edgeOrigin = origin
+        var next = origin
+        if isStart { next.dragStart(of: id, to: e.start + frames, keepsOthers: keepsOthers) } else { next.dragEnd(of: id, to: e.end + frames, keepsOthers: keepsOthers) }
+        if next.exposures != document.layers[i].exposures { editLive { $0.layers[i].exposures = next.exposures } }
+    }
+
+    /// Lets go of an edge. `wanted` is how far the finger went, to explain a drawing that couldn't grow.
+    func endEdge(_ id: UUID, isStart: Bool, wanted: Int, keepsOthers: Bool) {
+        guard let origin = edgeOrigin else { return }
+        edgeOrigin = nil
+        let old = origin.exposures.first { $0.id == id }, wasInside = old?.contains(currentFrame) ?? false
+        endLiveEdit("Change Length")
+        guard let e = document.index(of: origin.id).flatMap({ document.layers[$0].exposures.first { $0.id == id } }) else { return }
+        // Stay on the drawing that was changed.
+        if wasInside && !e.contains(currentFrame) { go(to: min(max(currentFrame, e.start), e.end - 1)) }
+        if keepsOthers, old?.length == e.length, isStart ? wanted < 0 : wanted > 0 {
+            show(isStart && e.start == 0 ? "It already starts with the film." : "It stops at the drawing next to it. Drag without pausing to move that one too.")
+        }
+    }
+
+    func cancelEdge() {
+        guard edgeOrigin != nil else { return }
+        edgeOrigin = nil
+        cancelLiveEdit()
     }
 
     func deleteExposure(_ id: UUID, in layer: UUID, leavingGap: Bool = false) {
@@ -974,6 +1050,7 @@ final class StudioModel {
         finishPen()
         deselectShapes()
         let rig = activeRig?.id
+        shapeDraft = nil
         activeLayerID = layer
         if activeRig?.id != rig { selectedBone = nil; showsRest = false }
         if (tool.needsVector && !isVector) || (tool.needsRig && activeRig == nil) { tool = .brush }

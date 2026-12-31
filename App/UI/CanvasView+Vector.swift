@@ -9,18 +9,24 @@ extension CanvasUIView {
         case body(last: CGPoint)
         case node(Int, last: CGPoint)
         case handle(Int, out: Bool)
+        /// Whole boxes of text.
+        case boxScale(anchor: CGPoint, last: CGPoint)
+        case boxTurn(center: CGPoint, last: CGPoint)
+        case text(CGPoint, page: CGPoint)
     }
 
     /// Layer pixels covered by this many screen points.
-    private func reach(_ points: CGFloat) -> Double { Double(points / max(0.001, art.meanScale)) }
+    func reach(_ points: CGFloat) -> Double { Double(points / max(0.001, art.meanScale)) }
 
     /// Returns true if it dealt with the touch.
     func beginVector(at p: CGPoint, _ c: CGPoint, _ t: UITouch) -> Bool {
         let tool = model.tool
-        guard model.isVector, !model.isMasking, tool != .move, tool != .eyedropper, !tool.needsRig else { return false }
-        guard model.canPaint(), !model.leaveMorph() else { return true }
         vectorStart = p
         vectorMoved = false
+        if model.quickEdit != nil { beginPoints(at: p, c, t); return true }
+        if tool == .text { beginText(at: p, c); return true }
+        guard model.isVector, !model.isMasking, tool != .move, tool != .eyedropper, !tool.needsRig else { return false }
+        guard model.canPaint(), !model.leaveMorph() else { return true }
         let brush = scaledBrush()
         switch tool {
         case .brush:
@@ -41,7 +47,7 @@ extension CanvasUIView {
             beginPen(at: p, c, brush)
         case .points:
             beginPoints(at: p, c, t)
-        case .lasso, .move, .eyedropper, .bones, .pose, .weights:
+        case .lasso, .move, .eyedropper, .text, .bones, .pose, .weights:
             return false
         }
         return true
@@ -76,7 +82,11 @@ extension CanvasUIView {
     }
 
     private func beginPoints(at p: CGPoint, _ c: CGPoint, _ t: UITouch) {
-        if let s = model.selectedShape {
+        if let s = model.selectedShape, s.text != nil {
+            if s.isHit(Double(c.x), Double(c.y), slack: 0), t.tapCount == 2 { model.openText(); return }
+            if model.textEdit != nil { model.finishText(); return }
+            if beginBox(s, at: p, c) { return }
+        } else if let s = model.editedShape {
             if let i = model.selectedNode, i < s.nodes.count {
                 let n = s.nodes[i]
                 for out in [true, false] {
@@ -94,10 +104,15 @@ extension CanvasUIView {
                 return
             }
             if t.tapCount == 2, let hit = s.nearest(Double(c.x), Double(c.y)), hit.distance < reach(22), s.segmentCount > 0 {
-                model.editSelected("Add Point") { $0.split(hit.segment, hit.t) }
+                model.editPoints("Add Point") { $0.split(hit.segment, hit.t) }
                 model.selectedNode = hit.segment + 1
                 return
             }
+        }
+        if let q = model.quickEdit {
+            model.selectedNode = nil
+            if q.shape.isHit(Double(c.x), Double(c.y), slack: max(reach(16), q.brush.size / 2)) || q.shape.isInside(Double(c.x), Double(c.y)) { vectorAction = .body(last: c) }
+            return
         }
         guard let id = model.activeArt?.hit(Double(c.x), Double(c.y), slack: reach(16)) else { model.deselectShapes(); return }
         if !model.selectedShapes.contains(id) { model.selectedShapes = [id] }
@@ -133,15 +148,17 @@ extension CanvasUIView {
             guard vectorMoved else { break }
             vectorAction = .body(last: c)
             let m = Affine(tx: Double(c.x - from.x), ty: Double(c.y - from.y))
-            model.editSelected("Move Shape", live: true) { $0 = $0.transformed(m) }
+            model.editPoints("Move Shape", live: true) { $0 = $0.transformed(m) }
         case .node(let i, let from):
             guard vectorMoved else { break }
             vectorAction = .node(i, last: c)
             let dx = Double(c.x - from.x), dy = Double(c.y - from.y)
-            model.editSelected("Move Point", live: true) { $0.nodes[i].x += dx; $0.nodes[i].y += dy }
+            model.editPoints("Move Point", live: true) { $0.nodes[i].x += dx; $0.nodes[i].y += dy }
         case .handle(let i, let out):
             let x = Double(c.x), y = Double(c.y)
-            model.editSelected("Move Handle", live: true) { $0.setHandle(i, out: out, dx: x - $0.nodes[i].x, dy: y - $0.nodes[i].y) }
+            model.editPoints("Move Handle", live: true) { $0.setHandle(i, out: out, dx: x - $0.nodes[i].x, dy: y - $0.nodes[i].y) }
+        case .text: break
+        case .boxScale, .boxTurn: moveBox(to: c)
         }
         vectorEnd = c
         if case .shape(.line, let from) = vectorAction, linesFollowGuides { vectorEnd = guidedEnd(from: from, to: c) }
@@ -154,15 +171,20 @@ extension CanvasUIView {
         switch done {
         case .none: return
         case .stroke where quick != nil:
-            if let s = quickVector() { model.addShape("QuickShape", s) }
+            if let s = quickVector(), let b = vectorBrush { addDrafted("QuickShape", s, b) }
         case .stroke:
             // Catch the line up with where the pencil lifted.
             if let l = vectorLift, let e = vectorPoints.last, hypot(l.x - e.x, l.y - e.y) > 0.5 { vectorPoints.append(VPoint(x: l.x, y: l.y, w: e.w)) }
             if let b = vectorBrush { model.addShape("Vector Stroke", model.vectorStroke(vectorPoints, brush: b, scale: Double(art.meanScale))) }
         case .shape(let kind, let from):
-            if vectorMoved, let b = vectorBrush { model.addShape("Shape", model.styled(.shape(kind, from: from, to: vectorEnd, even: model.evenShapes && !(kind == .line && linesFollowGuides)), brush: b)) }
+            if vectorMoved, let b = vectorBrush { addDrafted("Shape", model.styled(.shape(kind, from: from, to: vectorEnd, even: model.evenShapes && !(kind == .line && linesFollowGuides)), brush: b), b) }
         case .erase: model.endLiveEdit("Erase Shapes")
-        case .body: model.endLiveEdit("Move Shape")
+        case .body:
+            model.endLiveEdit("Move Shape")
+            if model.tool == .text, !vectorMoved { model.openText() }
+        case .boxScale: model.endLiveEdit("Scale Text")
+        case .boxTurn: model.endLiveEdit("Turn Text")
+        case .text(let p, let page): model.addText(at: p, page: page)
         case .node: model.endLiveEdit("Move Point")
         case .handle: model.endLiveEdit("Move Handle")
         case .pen: return // The path stays open for the next point.
@@ -174,12 +196,18 @@ extension CanvasUIView {
         switch vectorAction {
         case .none: return
         case .pen: model.undoPenPoint()
-        case .erase, .body, .node, .handle: model.cancelLiveEdit()
-        case .stroke, .shape: break
+        case .erase, .body, .node, .handle, .boxScale, .boxTurn: model.cancelLiveEdit()
+        case .stroke, .shape, .text: break
         }
         vectorAction = .none
         clearVector()
         if model.penShape != nil { strokeDirty = true }
+    }
+
+    private func addDrafted(_ name: String, _ s: VShape, _ b: Brush) {
+        model.addShape(name, s)
+        guard model.activeArt?.index(of: s.id) != nil else { return }
+        model.shapeDraft = ShapeDraft(shape: s, brush: b, paint: model.currentPaint, frame: model.currentFrame, isVector: true)
     }
 
     private func clearVector() {
@@ -210,18 +238,30 @@ extension CanvasUIView {
 
     /// Outlines, points and handles. Returns false if there are none to show.
     func updateVectorMarks() -> Bool {
-        guard model.isVector, !model.isPlaying, !model.looksThroughCamera, model.activeRig == nil || model.showsRest || model.tool != .points || model.activeRigPose?.isRest == true else { return false }
+        guard model.isVector || model.quickEdit != nil, !model.isPlaying, !model.looksThroughCamera, model.activeRig == nil || model.showsRest || model.tool != .points || model.activeRigPose?.isRest == true else { return false }
         var m = art
         var shapes: [VShape] = []
         var chosen: Int?
-        if let s = model.penShape { shapes = [s]; chosen = s.nodes.count - 1 } else if model.tool == .points, let all = model.activeArt?.shapes {
+        if let q = model.quickEdit { shapes = [q.shape]; chosen = model.selectedNode } else if let job = model.simplifying, let all = model.activeArt?.shapes {
+            let ids = Set(job.makers.map(\.shape.id))
+            shapes = all.filter { ids.contains($0.id) }
+        } else if let s = model.penShape { shapes = [s]; chosen = s.nodes.count - 1 } else if model.tool == .points || model.tool == .text, let all = model.activeArt?.shapes {
             shapes = all.filter { model.selectedShapes.contains($0.id) }
             chosen = model.selectedNode
         }
         guard !shapes.isEmpty else { return false }
         let line = CGMutablePath(), dots = CGMutablePath(), arms = CGMutablePath()
-        for s in shapes { if let p = VectorRaster.path(s).copy(using: &m) { line.addPath(p) } }
-        if shapes.count == 1 {
+        if shapes.count == 1, shapes[0].text != nil {
+            let corners = shapes[0].nodes.map { CGPoint(x: $0.x, y: $0.y).applying(m) }
+            showVectorMarks(line: boxPath(corners, knob: model.textEdit == nil), dots: model.textEdit == nil ? dotPath(corners + [turnKnob(corners)], 6) : arms, arms: arms)
+            return true
+        }
+        for s in shapes { if let p = (s.text == nil ? VectorRaster.path(s) : boxPath(s.nodes.map { CGPoint(x: $0.x, y: $0.y) }, knob: false)).copy(using: &m) { line.addPath(p) } }
+        if model.simplifying != nil {
+            // Thousands of dots would only hide the picture.
+            let spots = shapes.flatMap(\.nodes)
+            if spots.count < 4000 { for n in spots { let q = CGPoint(x: n.x, y: n.y).applying(m); dots.addEllipse(in: CGRect(x: q.x - 3.5, y: q.y - 3.5, width: 7, height: 7)) } }
+        } else if shapes.count == 1 {
             let s = shapes[0]
             for (i, n) in s.nodes.enumerated() {
                 let q = CGPoint(x: n.x, y: n.y).applying(m)

@@ -192,6 +192,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     private func draw() {
         model.tick()
         if canQuickShape { checkForHold() }
+        if model.quickEdit != nil { model.showQuickEdit() }
         if strokeDirty, isSmearing {
             strokeDirty = false
             model.compositeDirty = true
@@ -306,7 +307,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         pivotMark.path = arms
     }
 
-    private func boxPath(_ corners: [CGPoint], knob: Bool = true) -> CGPath {
+    func boxPath(_ corners: [CGPoint], knob: Bool = true) -> CGPath {
         let p = CGMutablePath()
         p.addLines(between: corners)
         p.closeSubpath()
@@ -316,7 +317,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         }
         return p
     }
-    private func dotPath(_ points: [CGPoint], _ r: CGFloat) -> CGPath {
+    func dotPath(_ points: [CGPoint], _ r: CGFloat) -> CGPath {
         let p = CGMutablePath()
         for c in points { p.addEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)) }
         return p
@@ -405,8 +406,8 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         let b = s.bounds, m = s.transform.concatenating(art)
         return [CGPoint(x: b.minX, y: b.minY), CGPoint(x: b.maxX, y: b.minY), CGPoint(x: b.maxX, y: b.maxY), CGPoint(x: b.minX, y: b.maxY)].map { $0.applying(m) }
     }
-    private func midpoint(_ a: CGPoint, _ b: CGPoint) -> CGPoint { CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2) }
-    private func turnKnob(_ c: [CGPoint]) -> CGPoint {
+    func midpoint(_ a: CGPoint, _ b: CGPoint) -> CGPoint { CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2) }
+    func turnKnob(_ c: [CGPoint]) -> CGPoint {
         let top = midpoint(c[0], c[1]), bottom = midpoint(c[2], c[3])
         let d = max(1, hypot(top.x - bottom.x, top.y - bottom.y))
         // The camera often fills the screen, so its handle hangs inside the frame.
@@ -447,7 +448,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         }
     }
 
-    private func about(_ p: CGPoint, _ t: CGAffineTransform) -> CGAffineTransform {
+    func about(_ p: CGPoint, _ t: CGAffineTransform) -> CGAffineTransform {
         CGAffineTransform(translationX: -p.x, y: -p.y).concatenating(t).concatenating(CGAffineTransform(translationX: p.x, y: p.y))
     }
 
@@ -520,7 +521,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     /// The active layer's own pixels to view points. Differs from `view` once the layer has moved.
     var art: CGAffineTransform { model.activeMatrix.concatenating(view) }
     func canvasPoint(_ p: CGPoint) -> CGPoint { p.applying(art.inverted()) }
-    private func pagePoint(_ p: CGPoint) -> CGPoint { p.applying(view.inverted()) }
+    func pagePoint(_ p: CGPoint) -> CGPoint { p.applying(view.inverted()) }
 
     func sample(_ t: UITouch) -> StrokeSample {
         let p = canvasPoint(t.preciseLocation(in: self))
@@ -537,7 +538,8 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         let c = canvasPoint(p)
         action = .none
         clearGuide()
-        if model.movesGuides, let g = model.document.perspective {
+        if model.simplifying != nil { model.show("Tap Apply or Cancel first."); return }
+        if model.movesGuides, model.quickEdit == nil, let g = model.document.perspective {
             func away(_ q: PerspectiveGuide.Point) -> CGFloat {
                 let v = CGPoint(x: q.x, y: q.y).applying(view)
                 return hypot(v.x - p.x, v.y - p.y)
@@ -547,7 +549,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
             }
             return
         }
-        if beginRig(at: p, c) { return }
+        if model.quickEdit == nil, beginRig(at: p, c) { return }
         if beginVector(at: p, c, t) { return }
         switch model.tool {
         case .brush, .eraser:
@@ -575,7 +577,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
             action = .shape(kind, from: c, to: c)
         case .move:
             if model.looksThroughCamera { model.show("Leave the camera view to move things.") } else { beginPose(at: p) }
-        case .pen, .points, .bones, .pose, .weights:
+        case .pen, .points, .text, .bones, .pose, .weights:
             break // Handled by beginVector and beginRig.
         case .fill:
             model.fill(at: c)
@@ -706,12 +708,18 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     private func end() {
         endRig()
         endVector()
+        var draft: ShapeDraft?
+        if case .stroke = action, let q = quick, let b = strokeBrush { draft = ShapeDraft(shape: q.shown.shape, pressure: q.pressure, brush: b, paint: model.currentPaint, frame: model.currentFrame) }
+        if case .shape(let kind, let from, let to) = action, let b = strokeBrush {
+            let isEven = model.evenShapes && !(kind == .line && linesFollowGuides)
+            draft = ShapeDraft(shape: .shape(kind, from: from, to: to, even: isEven), pressure: StrokeSample(position: .zero).pressure, brush: b, paint: model.currentPaint, frame: model.currentFrame)
+        }
         switch action {
         case .stroke:
             if quick == nil, let tail = builder?.finish() { send(tail) }
-            if isSmearing { model.paint(strokeBrush?.kind == .blur ? "Blur" : "Smudge") { model.renderer.commitSmear(to: $0) } } else { commitStroke(model.isErasing ? "Erase" : (quick == nil ? "Brush Stroke" : "QuickShape")) }
+            if isSmearing { model.paint(strokeBrush?.kind == .blur ? "Blur" : "Smudge") { model.renderer.commitSmear(to: $0) } } else { commitStroke(model.isErasing ? "Erase" : (quick == nil ? "Brush Stroke" : "QuickShape"), draft) }
         case .shape(_, let from, let to):
-            if hypot(to.x - from.x, to.y - from.y) > 1 { commitStroke("Shape") } else { model.renderer.endPreview(); model.canvasChanged() }
+            if hypot(to.x - from.x, to.y - from.y) > 1 { commitStroke("Shape", draft) } else { model.renderer.endPreview(); model.canvasChanged() }
         case .lasso:
             if lasso.count > 3 {
                 let p = CGMutablePath()
@@ -729,9 +737,9 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         reset()
     }
 
-    private func commitStroke(_ name: String) {
+    private func commitStroke(_ name: String, _ draft: ShapeDraft?) {
         let paint = model.currentPaint
-        model.paint(name) { model.renderer.commitStroke(to: $0, paint: paint) }
+        if model.paint(name, { model.renderer.commitStroke(to: $0, paint: paint) }) { model.shapeDraft = draft }
     }
 
     private func cancelAction() {

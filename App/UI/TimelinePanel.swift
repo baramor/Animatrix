@@ -526,14 +526,15 @@ private struct ExposureBlock: View {
     let layer: AnimLayer
     let exposure: Exposure
     let cell: Double
-    @State private var stretch = 0.0
+    /// The end being dragged: true for the start.
+    @State private var held: Bool?
     @State private var shift = 0.0
     @State private var isLifted = false
     @State private var showsMenu = false
 
     var body: some View {
         let isActive = layer.id == model.activeLayerID && exposure.contains(model.currentFrame)
-        let length = max(1, exposure.length + Int((stretch / cell).rounded()))
+        let length = exposure.length, hasHandles = (isActive || held != nil) && !layer.isLocked && !isLifted
         let shape = RoundedRectangle(cornerRadius: min(6, cell / 4))
         shape.fill(Color(white: 0.86))
             .overlay(alignment: .leading) {
@@ -583,20 +584,28 @@ private struct ExposureBlock: View {
             .accessibilityLabel((layer.mouth(of: exposure).map { "\($0.title) mouth" } ?? "Drawing") + " at frame \(exposure.start + 1), held for \(exposure.length)")
             .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
             // On top of everything above, so touching it can't tap, lift or move the drawing.
-            .overlay(alignment: .trailing) { if isActive && !layer.isLocked && !isLifted { handle } }
-            .zIndex(isLifted ? 2 : (isActive ? 1 : 0))
+            .overlay(alignment: .trailing) { if hasHandles { handle(isStart: false) } }
+            .overlay(alignment: .leading) { if hasHandles { handle(isStart: true) } }
+            .zIndex(isLifted || held != nil ? 2 : (isActive ? 1 : 0))
     }
 
-    private var handle: some View {
+    /// One end to drag. A quick drag takes the drawings attached to it along; resting first leaves them alone.
+    private func handle(isStart: Bool) -> some View {
         let width = CGFloat(exposure.length) * cell
-        let next = layer.exposures.first { $0.start >= exposure.end }
-        let gap = next.map { CGFloat($0.start - exposure.end) * cell } ?? .infinity
-        // A neighbor right behind keeps most of itself.
-        let room = gap + (next.map { min(9, CGFloat($0.length) * cell * 0.35) } ?? 0)
-        return EdgeHandle(model: model, inside: min(12, width * 0.35), outside: min(24, room), label: "Length of drawing at frame \(exposure.start + 1)",
-                          drag: { stretch = $0 ?? 0 }, done: { by in
-            let length = max(1, exposure.length + Int((by / cell).rounded()))
-            if length != exposure.length { model.resizeExposure(exposure.id, in: layer.id, to: length) }
+        let beside = isStart ? layer.exposures.last { $0.end <= exposure.start } : layer.exposures.first { $0.start >= exposure.end }
+        let gap: CGFloat = isStart ? CGFloat(exposure.start - (beside?.end ?? 0)) * cell : beside.map { CGFloat($0.start - exposure.end) * cell } ?? .infinity
+        // A neighbor right beside it keeps most of itself.
+        let room = gap + (beside.map { min(9, CGFloat($0.length) * cell * 0.35) } ?? 0)
+        let frames = { (points: Double) in Int((points / cell).rounded()) }
+        return EdgeHandle(model: model, inside: min(12, width * 0.35), outside: min(24, room), isStart: isStart,
+                          label: (isStart ? "Start of drawing at frame " : "Length of drawing at frame ") + "\(exposure.start + 1)", canPin: true,
+                          drag: { by, keeps in
+            guard let by else { model.cancelEdge(); held = nil; return }
+            held = isStart
+            model.dragEdge(exposure.id, in: layer.id, isStart: isStart, by: frames(by), keepsOthers: keeps)
+        }, done: { by, keeps in
+            model.dragEdge(exposure.id, in: layer.id, isStart: isStart, by: frames(by), keepsOthers: keeps)
+            model.endEdge(exposure.id, isStart: isStart, wanted: frames(by), keepsOthers: keeps)
         }, menu: { showsMenu = true })
     }
 }

@@ -44,6 +44,174 @@ enum SelfTest {
         try? f.close()
     }
 
+    /// Timeline edges, copying, editing drawn shapes, text and simplifying, on a film of their own.
+    private static func studioTools(_ check: (String, Bool, String) -> Void) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("selftest-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root), film = AnimDocument.new(name: "Tools", width: 600, height: 400, fps: 12)
+        try store.save(film, changed: [:], codecTag: 1)
+        let m = try StudioModel(loaded: store.load(film.id, codecTag: 1), store: store), r = m.renderer
+        func ink(_ x: Int, _ y: Int, frame: Int? = nil) -> [Int] {
+            let i = (y * 600 + x) * 4
+            return r.pixels(m.document, frame: frame ?? m.currentFrame)[i..<(i + 4)].map(Int.init)
+        }
+        func isBlue(_ x: Int, _ y: Int) -> Bool { let p = ink(x, y); return p[2] > 200 && p[0] < 60 }
+        func isWhite(_ x: Int, _ y: Int) -> Bool { ink(x, y).allSatisfy { $0 > 250 } }
+        m.brushID = Brush.presets[2].id
+        m.color = RGBA(r: 0, g: 0, b: 1)
+        m.symmetry = .off
+        var brush = m.brush
+        brush.size = 14
+        brush.stabilization = 0
+        /// Draws a rectangle the way the canvas does.
+        func box(_ a: CGPoint, _ b: CGPoint) {
+            let paint = m.currentPaint
+            r.beginStroke()
+            r.add(ShapeKind.rectangle.stamps(from: a, to: b, even: false, brush: brush), brush: brush)
+            if m.paint("Shape", { r.commitStroke(to: $0, paint: paint) }) {
+                m.shapeDraft = ShapeDraft(shape: .shape(.rectangle, from: a, to: b, even: false), brush: brush, paint: paint, frame: m.currentFrame)
+            }
+        }
+
+        // Timeline edges: three drawings of four frames.
+        m.newDrawingLength = 4
+        let layer = m.activeLayerID
+        m.addDrawing(); m.go(to: 4); m.addDrawing(); m.go(to: 8); m.addDrawing()
+        func spans() -> [[Int]] { m.activeLayer!.exposures.map { [$0.start, $0.end] } }
+        let first = spans()
+        let mid = m.activeLayer!.exposures[1].id
+        func drag(_ start: Bool, _ by: Int, _ keeps: Bool) -> [[Int]] {
+            m.dragEdge(mid, in: layer, isStart: start, by: by / 2, keepsOthers: false)
+            m.dragEdge(mid, in: layer, isStart: start, by: by, keepsOthers: keeps)
+            m.endEdge(mid, isStart: start, wanted: by, keepsOthers: keeps)
+            let now = spans()
+            m.undo()
+            return now
+        }
+        let quick = drag(false, 2, false), kept = drag(false, -2, true), blocked = drag(false, 3, true), early = drag(true, -2, false), late = drag(true, 2, true)
+        check("a quick drag takes the next drawing along", quick == [[0, 4], [4, 10], [10, 14]], "\(quick)")
+        check("resting first leaves the others alone", kept == [[0, 4], [4, 6], [8, 12]] && blocked == first, "\(kept) \(blocked)")
+        check("the left edge changes when a drawing appears", early == [[0, 2], [2, 8], [8, 12]] && late == [[0, 4], [6, 8], [8, 12]], "\(early) \(late)")
+        check("one drag is one undo step", spans() == first, "\(spans())")
+
+        // Shape points after drawing, on a painted layer.
+        m.go(to: 0)
+        box(CGPoint(x: 100, y: 100), CGPoint(x: 200, y: 200))
+        check("a drawn shape can be edited", m.shapeDraft != nil && isBlue(200, 150), "")
+        m.editDrawnShape()
+        check("editing lifts the shape off", m.quickEdit != nil && isWhite(200, 150), "\(ink(200, 150))")
+        m.editPoints("Move") { for i in $0.nodes.indices where $0.nodes[i].x > 150 { $0.nodes[i].x += 80 } }
+        m.quickEditDirty = true
+        m.showQuickEdit()
+        check("edited shapes show at once", isBlue(280, 150) && isWhite(200, 150), "\(ink(280, 150))")
+        m.finishQuickEdit()
+        check("edited shapes are painted", isBlue(280, 150) && isBlue(240, 100) && isWhite(200, 150), "\(ink(280, 150))")
+        m.editDrawnShape()
+        m.editPoints("Move") { $0.nodes[0].x -= 50 }
+        m.cancelQuickEdit()
+        check("cancel puts the shape back", isBlue(280, 150) && isBlue(100, 150), "\(ink(280, 150))")
+        m.undo()
+        check("undo after editing leaves nothing behind", isWhite(280, 150) && isWhite(200, 150), "")
+        m.redo()
+
+        // Copy and paste painted artwork.
+        m.tool = .lasso
+        m.select(CGPath(rect: CGRect(x: 80, y: 80, width: 60, height: 140), transform: nil))
+        check("the lasso copies", m.copySelection() && m.selection != nil, "")
+        m.finishSelection()
+        m.paste()
+        check("pasting holds a copy beside the original", m.selection?.isPasted == true && m.selection!.transform.tx == 10 && isBlue(100, 150), "\(m.selection?.transform.tx ?? -1)")
+        m.transformSelection { $0 = $0.concatenating(CGAffineTransform(translationX: 300, y: 0)) }
+        check("a pasted copy can be moved", isBlue(410, 160) && isBlue(100, 150), "\(ink(410, 160))")
+        m.duplicateSelection()
+        m.transformSelection { $0 = $0.concatenating(CGAffineTransform(translationX: 100, y: 0)) }
+        m.finishSelection()
+        check("duplicating leaves both", isBlue(410, 160) && isBlue(520, 170), "\(ink(520, 170))")
+        m.undo(); m.undo()
+        check("undo takes pasted copies away", isWhite(410, 160) && isWhite(520, 170) && isBlue(100, 150), "")
+        // Another frame, in the same place, and into empty time.
+        m.go(to: 4)
+        m.paste()
+        m.finishSelection()
+        check("pasting on another drawing keeps the place", isBlue(100, 150) && isWhite(280, 150), "\(ink(100, 150))")
+        m.go(to: 20)
+        m.paste()
+        m.finishSelection()
+        check("pasting on an empty frame makes a drawing", m.activeExposure?.start == 20 && isBlue(100, 150), "\(m.activeExposure?.start ?? -1)")
+        m.selectAll()
+        m.cutSelection()
+        check("cut removes it", isWhite(100, 150), "\(ink(100, 150))")
+        m.paste()
+        m.finishSelection()
+        check("and paste brings it back in place", isBlue(100, 150), "\(ink(100, 150))")
+
+        // Text on a layer of its own, to the end of the film.
+        m.tool = .text
+        m.go(to: 2)
+        m.color = RGBA(r: 1, g: 0, b: 0)
+        let layers = m.document.layers.count
+        m.addText(at: CGPoint(x: 300, y: 300), page: CGPoint(x: 300, y: 300))
+        check("text gets its own layer", m.document.layers.count == layers + 1 && m.isVector && m.textEdit != nil && m.activeExposure?.start == 2 && m.activeExposure?.end == m.document.frameCount, "")
+        m.editText { $0.string = "HI\nHO"; $0.font = "HelveticaNeue-Bold"; $0.size = 80 }
+        m.finishText()
+        let words = m.selectedShape!, t = words.text!
+        check("words are measured", t.string == "HI\nHO" && t.width > 60 && t.width < 200 && t.height > 150 && t.height < 230, "\(t.width) x \(t.height)")
+        func reds() -> Int { let p = r.pixels(m.document, frame: m.currentFrame); return stride(from: 0, to: p.count, by: 4).reduce(0) { $0 + (p[$1] > 200 && p[$1 + 1] < 60 ? 1 : 0) } }
+        let area = reds()
+        check("letters are painted", area > 2500 && area < 12000, "\(area) px")
+        let hole = m.selectedShape!.bounds!
+        check("text sits where it was tapped", abs(hole.midX - 300) < 40 && abs(hole.midY - 300) < 60, "\(hole)")
+        let svg = SVG.export(m.document, frame: 2, background: true)
+        check("text goes into SVG as outlines", svg.contains("C") && svg.count > 900, "\(svg.count)")
+        m.editText("Emoji", live: false) { $0.string = "A😀" }
+        let emoji = r.pixels(m.document, frame: 2)
+        var yellow = 0
+        for i in stride(from: 0, to: emoji.count, by: 4) where emoji[i] > 200 && emoji[i + 1] > 150 && emoji[i + 2] < 120 { yellow += 1 }
+        check("emoji are drawn in color", yellow > 300, "\(yellow) px")
+        m.undo()
+        m.textToShapes()
+        let letters = m.activeArt?.shapes.count ?? 0
+        check("text turns into shapes", letters == 4 && abs(reds() - area) < area / 20 + 40, "\(letters) shapes, \(reds()) px")
+        m.undo()
+        m.tool = .text
+        m.addText(at: CGPoint(x: 100, y: 60), page: .zero)
+        m.editText { $0.string = " " }
+        m.finishText()
+        check("empty text goes away", m.activeArt?.shapes.count == 1, "")
+
+        // Simplify a shape with far too many points.
+        m.tool = .points
+        let many = (0..<80).map { i -> VNode in
+            let a = Double(i) / 80 * 2 * .pi
+            return VNode(x: 450 + 80 * cos(a) + (i % 2 == 0 ? 0.3 : -0.3), y: 120 + 60 * sin(a), isCorner: true)
+        }
+        m.editArt("Blob") { $0.shapes = [VShape(nodes: many, isClosed: true, fill: VFill(color: RGBA(r: 1, g: 0, b: 0)))] }
+        let round = reds()
+        m.deselectShapes()
+        m.startSimplify()
+        let job = m.simplifying
+        check("simplify drops most points", job?.before == 80 && (job?.after ?? 99) < 14, "\(job?.before ?? 0) to \(job?.after ?? 0)")
+        m.setSimplify(0)
+        let exact = m.simplifying?.after ?? 0
+        m.setSimplify(0.6)
+        let few = m.simplifying?.after ?? 0
+        m.finishSimplify()
+        check("the slider goes both ways and the shape holds", few <= (job?.after ?? 0) && exact >= few && abs(reds() - round) < round / 20 && m.activeArt?.pointCount == few, "\(exact), \(few), \(reds()) of \(round) px")
+        m.undo()
+        check("undo brings the points back", m.activeArt?.pointCount == 80, "")
+        m.copySelection()
+        m.activate(layer)
+        m.go(to: 4)
+        m.paste()
+        m.finishSelection()
+        let p = ink(450, 120)
+        check("shapes paste as paint", p[0] > 200 && p[1] < 60, "\(p)")
+        try store.save(m.document, changed: r.takeUnsaved(), vectors: m.document.vectors, codecTag: r.codec.tag, thumbnail: nil)
+        let again = try store.load(film.id, codecTag: 1)
+        check("text survives saving", again.document.vectors.values.count == m.document.vectors.count, "")
+        m.newDrawingLength = 2
+    }
+
     static func run() async {
         try? Data().write(to: record)
         var failures = 0, count = 0
@@ -1047,6 +1215,8 @@ enum SelfTest {
                 if try await AVURLAsset(url: url).loadTracks(withMediaType: .audio).count == 1 { sizes += 1 }
             }
             check("repeated short exports", sizes == 6, "\(sizes) of 6")
+
+            try studioTools(check)
 
             // Playback keeps to the clock.
             // Starting and stopping quickly is what trips up audio hardware.

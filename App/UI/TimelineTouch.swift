@@ -49,19 +49,32 @@ struct EdgeHandle: View {
     let outside: CGFloat
     var isStart = false
     let label: String
-    /// Points dragged so far, or nil when let go without a result.
-    let drag: (Double?) -> Void
-    let done: (Double) -> Void
+    /// Resting a moment, before or during the drag, leaves everything else where it is.
+    var canPin = false
+    /// Points dragged so far, or nil when let go without a result, and whether the rest stays put.
+    let drag: (Double?, Bool) -> Void
+    let done: (Double, Bool) -> Void
     var menu: () -> Void = {}
     @GestureState private var isHeld = false
     @State private var began: Date?
+    @State private var isPinned = false
+    @State private var rest: CGFloat?
+    @State private var far = 0.0
+    @State private var timer: Task<Void, Never>?
+    static let pinTime = 0.4
 
     var body: some View {
         // The mark stands on the edge itself.
         ZStack(alignment: isStart ? .trailing : .leading) {
             Color.clear
-            Capsule().fill(Theme.accent).overlay(Capsule().strokeBorder(.black.opacity(0.35), lineWidth: 1))
+            Capsule().fill(isPinned ? Color.white : Theme.accent).overlay(Capsule().strokeBorder(.black.opacity(0.35), lineWidth: 1))
                 .frame(width: isHeld ? 9 : 7, height: isHeld ? 30 : 24)
+                .overlay {
+                    if isPinned {
+                        Image(systemName: "pin.fill").font(.system(size: 11, weight: .bold)).foregroundStyle(Theme.onAccent)
+                            .frame(width: 22, height: 22).background(Color.white, in: Circle()).fixedSize()
+                    }
+                }
                 .padding(isStart ? .trailing : .leading, max(0, inside - 3.5))
         }
         .frame(width: inside + outside, height: TimelineTracks.row)
@@ -72,20 +85,43 @@ struct EdgeHandle: View {
             .onChanged {
                 if began == nil { began = Date(); model.stop() }
                 model.isTimelineBusy = true
-                drag(Double($0.translation.width))
+                far = Double($0.translation.width)
+                if canPin && !isPinned { watch($0.translation.width) }
+                drag(far, isPinned)
             }
             .onEnded { v in
                 let isLong = Date().timeIntervalSince(began ?? Date()) > 0.5, by = Double(v.translation.width)
-                done(by)
+                timer?.cancel()
+                done(by, isPinned)
                 // Holding without dragging asks for the menu, as it does anywhere else on the block.
                 if isLong, abs(by) < 4, abs(v.translation.height) < 8 { menu() }
             })
         .onChange(of: isHeld) { _, held in
             // Also reached when the system takes the touch away.
-            if !held { model.isTimelineBusy = false; began = nil; drag(nil) }
+            if !held {
+                model.isTimelineBusy = false
+                began = nil
+                timer?.cancel()
+                (rest, isPinned) = (nil, false)
+                drag(nil, false)
+            }
         }
         .accessibilityElement()
         .accessibilityLabel(label)
+    }
+
+    /// Starts the wait again whenever the finger moves on.
+    private func watch(_ x: CGFloat) {
+        if let rest, abs(rest - x) < 5 { return }
+        rest = x
+        timer?.cancel()
+        timer = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(Self.pinTime))
+            guard !Task.isCancelled else { return }
+            isPinned = true
+            UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+            drag(far, true)
+        }
     }
 }
 

@@ -5,6 +5,11 @@ import Foundation
 /// position, so it stays sharp however much a layer is enlarged.
 enum VectorRaster {
     static func path(_ s: VShape) -> CGPath {
+        if let t = s.text {
+            guard let m = s.textMatrix else { return CGMutablePath() }
+            var turn = CGAffineTransform(m)
+            return TextLayout.of(t).letters.copy(using: &turn) ?? CGMutablePath()
+        }
         let p = CGMutablePath()
         guard let f = s.nodes.first else { return p }
         p.move(to: CGPoint(x: f.x, y: f.y))
@@ -32,9 +37,16 @@ enum VectorRaster {
             c.setAlpha(s.opacity)
             if isGrouped { c.beginTransparencyLayer(auxiliaryInfo: nil) }
             let outline = path(s)
+            if s.text != nil, let stroke = s.stroke, s.width > 0 {
+                // Half of this hides behind the letters, so an outline never thins them.
+                c.setStrokeColor(color(stroke))
+                c.setLineWidth(s.width * 2)
+                c.addPath(outline)
+                c.strokePath()
+            }
             if let fill = s.fill, s.nodes.count > 1 {
                 c.addPath(outline)
-                if let end = fill.end, let g = CGGradient(colorsSpace: PixelImage.space, colors: [color(fill.color), color(end)] as CFArray, locations: [0, 1]) {
+                if outline.isEmpty { c.beginPath() } else if let end = fill.end, let g = CGGradient(colorsSpace: PixelImage.space, colors: [color(fill.color), color(end)] as CFArray, locations: [0, 1]) {
                     c.saveGState()
                     c.clip()
                     let b = outline.boundingBoxOfPath, r = fill.angle * .pi / 180
@@ -47,7 +59,8 @@ enum VectorRaster {
                     c.fillPath()
                 }
             }
-            if let stroke = s.stroke, s.width > 0 {
+            if let t = s.text, let m = s.textMatrix { TextLayout.of(t).drawEmoji(in: c, CGAffineTransform(m)) }
+            if let stroke = s.stroke, s.width > 0, s.text == nil {
                 if s.nodes.count > 1 && s.hasEvenWidth {
                     c.setStrokeColor(color(stroke))
                     c.setLineWidth(s.width * s.nodes[0].w)

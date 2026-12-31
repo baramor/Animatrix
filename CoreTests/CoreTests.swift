@@ -1596,3 +1596,19 @@ final class SimplifyTests: XCTestCase {
         XCTAssertEqual(s.simplified(within: 500), s)
     }
 }
+
+final class LetterTests: XCTestCase {
+    private func ring(_ x: Double, _ y: Double, _ r: Double, _ reversed: Bool = false) -> [VNode] {
+        let p = [(-1.0, -1.0), (1, -1), (1, 1), (-1, 1)].map { VNode(x: x + $0.0 * r, y: y + $0.1 * r, isCorner: true) }
+        return reversed ? Array(p.reversed()) : p
+    }
+
+    func testHolesInLettersStayOpen() {
+        // An i's dot, an O with a hole, and an eye inside that hole.
+        let made = TextOutline.paths([ring(0, 0, 40), ring(0, 0, 25, true), ring(0, 0, 8), ring(200, 0, 10)])
+        XCTAssertEqual(made.count, 3)
+        let shapes = made.map { VShape(nodes: $0, isClosed: true) }
+        func inked(_ x: Double, _ y: Double) -> Bool { shapes.contains { $0.isInside(x, y) } }
+        XCTAssertTrue(inked(0, 0)); XCTAssertFalse(inked(15, 0)); XCTAssertTrue(inked(32, 0)); XCTAssertFalse(inked(60, 0)); XCTAssertTrue(inked(200, 0))
+    }
+}

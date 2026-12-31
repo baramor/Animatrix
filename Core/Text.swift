@@ -21,6 +21,24 @@ struct VText: Hashable, Codable {
 enum TextOutline {
     /// Outlines of the letters in the text's own box, each one closed.
     static var loops: ((VText) -> [[VNode]])?
+
+    /// Sorts closed outlines into separate paths, with the holes of letters like O and A joined into them.
+    static func paths(_ loops: [[VNode]]) -> [[VNode]] {
+        struct Loop { var nodes: [VNode], shape: VShape, area: Double }
+        let all = loops.filter { $0.count > 1 }.map { n -> Loop in
+            let s = VShape(nodes: n, isClosed: true), p = s.flattened()
+            var area = 0.0
+            for (a, b) in zip(p, p.dropFirst() + p.prefix(1)) { area += (a.x * b.y - b.x * a.y) / 2 }
+            return Loop(nodes: n, shape: s, area: area)
+        }.filter { abs($0.area) > 1e-6 }.sorted { abs($0.area) > abs($1.area) }
+        var out: [(loop: Loop, nodes: [VNode])] = []
+        for l in all {
+            // A hole runs the other way around inside its outline.
+            let home = out.lastIndex { o in o.loop.area * l.area < 0 && l.nodes.allSatisfy { o.loop.shape.isInside($0.x, $0.y) } }
+            if let home { out[home].nodes = Tracer.cut(l.nodes, from: out[home].nodes) } else { out.append((l, l.nodes)) }
+        }
+        return out.map(\.nodes)
+    }
 }
 
 extension VShape {

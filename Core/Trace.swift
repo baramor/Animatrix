@@ -128,7 +128,7 @@ enum Tracer {
             }
             var s = VShape(nodes: nodes, isClosed: true)
             // Less detail means fewer points too: a wobbly edge becomes a straight one.
-            let loose = max(0, 0.65 - detail) / 0.65
+            let loose = max(0, 0.55 - detail) / 0.55
             if loose > 0 { s = s.simplified(within: (0.4 + loose * loose * 4.6) * Double(k)) }
             s.fill = VFill(color: RGBA(r: Double(min(max(c.x, 0), 1)), g: Double(min(max(c.y, 0), 1)), b: Double(min(max(c.z, 0), 1)), a: alpha > 0.97 ? 1 : alpha))
             art.shapes.append(s)
@@ -339,7 +339,7 @@ enum Tracer {
     }
 
     /// Joins a hole to its outline with a closed slit, so one path can hold both.
-    private static func cut(_ hole: [VNode], from outer: [VNode]) -> [VNode] {
+    static func cut(_ hole: [VNode], from outer: [VNode]) -> [VNode] {
         var best = (i: 0, j: 0, d: Double.infinity)
         for i in outer.indices { for j in hole.indices { let d = hypot(outer[i].x - hole[j].x, outer[i].y - hole[j].y); if d < best.d { best = (i, j, d) } } }
         var leave = outer[best.i], back = outer[best.i]

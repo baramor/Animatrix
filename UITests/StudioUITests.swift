@@ -75,36 +75,109 @@ final class StudioUITests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
-    /// A two-frame drawing, zoomed far out: its end can be dragged quickly, after a pause, or from just beside it.
+    /// Short drawings, zoomed far out: both ends can be dragged, taking neighbors along or leaving them alone.
     func testStretchingShortDrawings() {
         for _ in 0..<8 { app.buttons["Previous drawing"].firstMatch.tap() }
         app.sliders["Timeline zoom"].firstMatch.adjust(toNormalizedSliderPosition: 0.05)
-        func first() -> XCUIElement { app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Drawing at frame 1, held for'")).element(boundBy: 0) }
-        func held() -> Int { Int(first().label.components(separatedBy: "held for ").last ?? "") ?? 0 }
-        XCTAssertTrue(first().waitForExistence(timeout: 10))
-        first().tap()
-        XCTAssertEqual(held(), 2)
-        XCTAssertLessThan(first().frame.width, 30, "it really is small")
-        var last = 2
-        for (wait, beside) in [(0.05, 1.0), (0.8, 1.0), (0.05, 9.0), (0.8, 9.0)] {
-            let edge = first().coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5)).withOffset(CGVector(dx: beside, dy: 0))
-            edge.press(forDuration: wait, thenDragTo: edge.withOffset(CGVector(dx: 60, dy: 0)))
-            sleep(1)
-            XCTAssertTrue(first().exists, "it stays at frame 1")
-            XCTAssertGreaterThan(held(), last, "longer after waiting \(wait) s, \(beside) points out")
-            last = held()
-            if wait == 0.8 && beside == 1 { shot("stretched") }
+        func block(_ n: Int) -> XCUIElement { app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Drawing at frame '")).allElementsBoundByIndex.sorted { $0.frame.minX < $1.frame.minX }[n] }
+        func spans(_ n: Int = 0) -> (start: Int, length: Int) {
+            let p = block(n).label.components(separatedBy: CharacterSet.decimalDigits.inverted).compactMap(Int.init)
+            return (p[0], p[1])
         }
-        // Dragging back makes it shorter, and the middle still moves it.
-        let edge = first().coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
-        edge.press(forDuration: 0.6, thenDragTo: edge.withOffset(CGVector(dx: -60, dy: 0)))
-        sleep(1)
-        XCTAssertLessThan(held(), last)
-        let middle = first().coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5)), kept = held()
-        middle.press(forDuration: 0.8, thenDragTo: middle.withOffset(CGVector(dx: 90, dy: 0)))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Drawing at frame 1,'")).firstMatch.waitForExistence(timeout: 10))
+        block(0).tap()
+        XCTAssertEqual(spans().length, 2)
+        XCTAssertLessThan(block(0).frame.width, 30, "it really is small")
+        func pull(_ n: Int, _ edge: Double, beside: Double, wait: Double, by: Double) {
+            let c = block(n).coordinate(withNormalizedOffset: CGVector(dx: edge, dy: 0.5)).withOffset(CGVector(dx: beside, dy: 0))
+            c.press(forDuration: wait, thenDragTo: c.withOffset(CGVector(dx: by, dy: 0)))
+            sleep(1)
+        }
+        var last = 2
+        for beside in [1.0, 9.0] {
+            pull(0, 1, beside: beside, wait: 0.05, by: 60)
+            XCTAssertEqual(spans().start, 1, "it stays at frame 1")
+            XCTAssertGreaterThan(spans().length, last, "a quick drag makes it longer, \(beside) points out")
+            last = spans().length
+            XCTAssertEqual(spans(1).start, last + 1, "and the next drawing stays attached")
+        }
+        // Resting first: only this drawing changes.
+        let next = spans(1).start
+        pull(0, 1, beside: 0, wait: 0.8, by: -60)
+        XCTAssertLessThan(spans().length, last)
+        XCTAssertEqual(spans(1).start, next, "the next drawing stays where it is")
+        shot("gap")
+        pull(0, 1, beside: 1, wait: 0.8, by: 200)
+        XCTAssertEqual(spans(1).start, next)
+        XCTAssertEqual(spans().length, last, "it stops at the next drawing")
+        // The left end of the second drawing, both ways.
+        block(1).tap()
+        let end = spans(1).start + spans(1).length
+        pull(1, 0, beside: -1, wait: 0.05, by: -40)
+        XCTAssertLessThan(spans(1).start, next, "it appears earlier")
+        XCTAssertEqual(spans(1).start + spans(1).length, end, "and ends where it did")
+        XCTAssertEqual(spans().start + spans().length, spans(1).start, "the one before makes room")
+        let early = spans(1).start
+        pull(1, 0, beside: 1, wait: 0.8, by: 30)
+        XCTAssertGreaterThan(spans(1).start, early, "it appears later")
+        XCTAssertLessThan(spans().start + spans().length, spans(1).start, "leaving a gap")
+        shot("stretched")
+        // The middle still moves it.
+        let kept = spans().length, middle = block(0).coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5))
+        middle.press(forDuration: 0.8, thenDragTo: middle.withOffset(CGVector(dx: 120, dy: 0)))
         sleep(1)
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Drawing at frame ' AND label ENDSWITH 'held for \(kept)'")).firstMatch.exists, "moving keeps the length")
         shot("moved")
+    }
+
+    /// Draw a shape and move its points, copy artwork to another frame, and type some words.
+    func testShapePointsCopyAndText() {
+        app.buttons["Layers"].firstMatch.tap()
+        app.buttons["Brushes"].firstMatch.tap()
+        app.buttons["Technical Pen"].firstMatch.tap()
+        app.buttons["Close Brushes"].firstMatch.tap()
+        app.buttons["Rectangle"].tap()
+        at(0.25, 0.2).press(forDuration: 0.05, thenDragTo: at(0.4, 0.42))
+        XCTAssertTrue(app.buttons["Edit Shape"].waitForExistence(timeout: 5), "a new shape can be edited")
+        app.buttons["Edit Shape"].tap()
+        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 5))
+        at(0.4, 0.42).press(forDuration: 0.05, thenDragTo: at(0.5, 0.52))
+        XCTAssertTrue(app.buttons["Smooth"].waitForExistence(timeout: 5), "a dragged corner is picked")
+        app.buttons["Smooth"].tap()
+        shot("quick_edit")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.buttons["Edit Shape"].waitForExistence(timeout: 5), "and can be edited again")
+        // Copy with the lasso, then paste on the next drawing.
+        app.buttons["Lasso and transform"].tap()
+        app.buttons["Select whole drawing"].tap()
+        XCTAssertTrue(app.buttons["Copy selection"].waitForExistence(timeout: 5))
+        shot("lasso_bar")
+        app.buttons["Copy selection"].tap()
+        app.buttons["Done"].tap()
+        app.buttons["Next drawing"].firstMatch.tap()
+        app.buttons["Paste"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Duplicate selection"].waitForExistence(timeout: 5), "the pasted copy is held")
+        at(0.32, 0.3).press(forDuration: 0.05, thenDragTo: at(0.52, 0.34))
+        shot("pasted")
+        app.buttons["Done"].tap()
+        // Words.
+        app.buttons["Text"].firstMatch.tap()
+        at(0.45, 0.55).tap()
+        let words = app.textViews["Words"]
+        XCTAssertTrue(words.waitForExistence(timeout: 5), "tapping opens the text editor")
+        sleep(1)
+        words.typeText("Hello")
+        sleep(1)
+        shot("text_typing")
+        XCTAssertEqual(words.value as? String, "Hello", "typing replaces the sample word")
+        app.buttons["Finish text"].tap()
+        XCTAssertTrue(app.buttons["Edit Words"].waitForExistence(timeout: 5))
+        sleep(1)
+        at(0.45, 0.55).press(forDuration: 0.05, thenDragTo: at(0.45, 0.35))
+        app.buttons["Shape"].firstMatch.tap()
+        sleep(1)
+        shot("text_panel")
+        XCTAssertEqual(app.state, .runningForeground)
     }
 
     /// Draws a stripe on the first ball and sends it along to the others.
@@ -333,6 +406,16 @@ final class StudioUITests: XCTestCase {
         app.buttons["Trace"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Layer 1 traced"].firstMatch.waitForExistence(timeout: 60), "the traced layer appears")
         shot("traced")
+        app.buttons["Edit points"].tap()
+        app.buttons["Simplify Points"].tap()
+        XCTAssertTrue(app.sliders["How much to simplify"].waitForExistence(timeout: 20), "points can be thinned out")
+        sleep(1)
+        shot("simplify")
+        app.sliders["How much to simplify"].adjust(toNormalizedSliderPosition: 0.8)
+        sleep(1)
+        shot("simplify_more")
+        app.buttons["Apply"].tap()
+        XCTAssertTrue(app.sliders["How much to simplify"].waitForNonExistence(timeout: 10))
         app.buttons["Library"].firstMatch.tap()
         app.buttons["Save"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         app.buttons["Whole Layer"].firstMatch.tap()

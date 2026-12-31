@@ -18,6 +18,7 @@ extension StudioModel {
     }
 
     func deselectShapes() {
+        finishText()
         if !selectedShapes.isEmpty { selectedShapes = [] }
         if selectedNode != nil { selectedNode = nil }
     }
@@ -89,7 +90,7 @@ extension StudioModel {
     func fillShape(at p: CGPoint, slack: Double) {
         guard let art = activeArt else { show("Draw a shape first, then tap it to fill it."); return }
         let c = color
-        if let i = art.shapes.lastIndex(where: { s in s.stroke != nil && (s.nearest(p.x, p.y).map { $0.distance <= s.width * $0.w / 2 + slack * 0.4 } ?? false) }) {
+        if let i = art.shapes.lastIndex(where: { s in s.stroke != nil && s.text == nil && (s.nearest(p.x, p.y).map { $0.distance <= s.width * $0.w / 2 + slack * 0.4 } ?? false) }) {
             editArt("Recolor Line") { $0.shapes[i].stroke = c }
         } else if let i = art.shapes.lastIndex(where: { $0.isInside(p.x, p.y) }) {
             editArt("Fill Shape") {
@@ -146,7 +147,13 @@ extension StudioModel {
     }
 
     func deleteSelectedNode() {
-        guard let i = selectedNode, let s = selectedShape else { return }
+        guard let i = selectedNode, let s = editedShape, i < s.nodes.count else { return }
+        if quickEdit != nil {
+            guard s.nodes.count > 2 else { return }
+            selectedNode = nil
+            editPoints("Delete Point") { $0.nodes.remove(at: i) }
+            return
+        }
         if s.nodes.count <= 2 { deleteSelectedShapes(); return }
         selectedNode = nil
         editSelected("Delete Point") { $0.nodes.remove(at: i) }

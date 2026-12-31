@@ -2,6 +2,8 @@ import SwiftUI
 
 @main
 struct AnimatrixApp: App {
+    init() { TextOutline.loops = { TextLayout.of($0).loops } }
+
     var body: some Scene {
         WindowGroup { RootView().preferredColorScheme(.dark) }
     }

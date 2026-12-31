@@ -256,7 +256,7 @@ private struct SoundClipView: View {
             return c
         }
         return EdgeHandle(model: model, inside: min(12, width * 0.3), outside: 18, isStart: start, label: start ? "Start of \(clip.name)" : "End of \(clip.name)",
-                          drag: { trimmed = $0.map(trim) }, done: { by in
+                          drag: { by, _ in trimmed = by.map(trim) }, done: { by, _ in
             let t = trim(by)
             if t != clip { model.editClip(clip.id, "Trim Sound") { $0 = t } }
         }, menu: { showsMenu = true })

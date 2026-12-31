@@ -610,9 +610,35 @@ final class Renderer {
     /// Passing nil deletes the lifted area.
     func commitTransform(_ transform: CGAffineTransform?, to drawing: UUID) -> PixelPatch? {
         defer { cancelTransform() }
-        guard lifted != nil, let t = texture(for: drawing) else { return nil }
+        guard lifted != nil, let t = texture(for: drawing) ?? load([:], as: drawing) else { return nil }
         run(wait: true) { place(transform, into: t, $0) }
         return recordChange(drawing, in: t, rect: canvasRect)
+    }
+
+    /// The lifted area as RGBA pixels, before it was moved.
+    func liftedPixels(_ r: CGRect) -> Data? {
+        guard let lifted, r.width >= 1, r.height >= 1 else { return nil }
+        let w = Int(r.width), h = Int(r.height)
+        var px = Data(count: w * h * 4)
+        px.withUnsafeMutableBytes { lifted.getBytes($0.baseAddress!, bytesPerRow: w * 4, from: MTLRegionMake2D(Int(r.minX), Int(r.minY), w, h), mipmapLevel: 0) }
+        return px
+    }
+
+    /// Holds new pixels over a drawing, ready to be moved and put down. `rect` has to lie on the page.
+    func float(_ pixels: Data, at rect: CGRect, over drawing: UUID?) -> Bool {
+        let w = Int(rect.width), h = Int(rect.height)
+        guard canvasRect.contains(rect), pixels.count == w * h * 4,
+              let up = Self.makeTexture(device, width, height, .rgba8Unorm),
+              let rest = Self.makeTexture(device, width, height, .rgba8Unorm) else { return false }
+        let base = drawing.flatMap { texture(for: $0) }
+        run(wait: true) { commands in
+            fill(up, from: nil, commands)
+            fill(rest, from: base, commands)
+        }
+        pixels.withUnsafeBytes { up.replace(region: MTLRegionMake2D(Int(rect.minX), Int(rect.minY), w, h), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: w * 4) }
+        lifted = up
+        liftedRest = rest
+        return true
     }
 
     func cancelTransform() {
