@@ -97,6 +97,8 @@ final class Renderer {
     private struct Cached { var texture: MTLTexture; var used: Int }
     private var cache: [UUID: Cached] = [:]
     private var useCounter = 0
+    /// Drawings being unpacked in the background.
+    private var warming: Set<UUID> = []
     private let cacheCapacity: Int
 
     private let ping: MTLTexture
@@ -197,7 +199,7 @@ final class Renderer {
         cacheCapacity = max(8, min(available / 5, 2_000_000_000) / (width * height * 4))
     }
 
-    private static func makeTexture(_ device: MTLDevice, _ w: Int, _ h: Int, _ format: MTLPixelFormat) -> MTLTexture? {
+    nonisolated private static func makeTexture(_ device: MTLDevice, _ w: Int, _ h: Int, _ format: MTLPixelFormat) -> MTLTexture? {
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: w, height: h, mipmapped: false)
         d.usage = [.shaderRead, .shaderWrite, .renderTarget]
         d.storageMode = .shared
@@ -245,9 +247,9 @@ final class Renderer {
     }
 
     private func load(_ map: TileMap, as drawing: UUID) -> MTLTexture? {
-        while cache.count >= cacheCapacity, let oldest = cache.min(by: { $0.value.used < $1.value.used })?.key { cache[oldest] = nil }
+        makeRoom()
         guard let t = Self.makeTexture(device, width, height, .rgba8Unorm) else { return nil }
-        for key in TileGrid.keys(in: canvasRect, width: width, height: height) { upload(map[key], key, to: t) }
+        Self.unpack(map, into: t, codec)
         useCounter += 1
         cache[drawing] = Cached(texture: t, used: useCounter)
         return t
@@ -257,6 +259,45 @@ final class Renderer {
     func isReady(_ drawing: UUID) -> Bool {
         guard cache[drawing] == nil else { return true }
         return tiles[drawing]?.isEmpty ?? true
+    }
+
+    /// Unpacks a whole drawing, sharing the tiles out between the processor's cores.
+    nonisolated private static func unpack(_ map: TileMap, into t: MTLTexture, _ codec: TileCodec) {
+        let w = t.width, h = t.height, blank = Data(count: TileGrid.side * TileGrid.side * 4)
+        let keys = TileGrid.keys(in: CGRect(x: 0, y: 0, width: w, height: h), width: w, height: h)
+        DispatchQueue.concurrentPerform(iterations: keys.count) { n in
+            let key = keys[n], s = TileGrid.size(of: key, width: w, height: h)
+            let raw = map[key].flatMap { codec.unpack($0, size: s.w * s.h * 4) } ?? blank
+            raw.withUnsafeBytes {
+                t.replace(region: MTLRegionMake2D(key.x * TileGrid.side, key.y * TileGrid.side, s.w, s.h), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: s.w * 4)
+            }
+        }
+    }
+
+    /// Gets a drawing ready without holding anything up. False if enough are already on their way.
+    func warm(_ drawing: UUID) -> Bool {
+        if warming.contains(drawing) { return true }
+        guard warming.count < 6 else { return false }
+        guard let map = tiles[drawing], !map.isEmpty, cache[drawing] == nil else { return true }
+        warming.insert(drawing)
+        let device = device, codec = codec, w = width, h = height, started = revision
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let t = Self.makeTexture(device, w, h, .rgba8Unorm)
+            if let t { Self.unpack(map, into: t, codec) }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.warmed(drawing, t, started) } }
+        }
+        return true
+    }
+    private func warmed(_ drawing: UUID, _ t: MTLTexture?, _ started: Int) {
+        warming.remove(drawing)
+        // Drawn on in the meantime, or needed so soon that it was loaded already.
+        guard let t, started == revision, cache[drawing] == nil else { return }
+        makeRoom()
+        useCounter += 1
+        cache[drawing] = Cached(texture: t, used: useCounter)
+    }
+    private func makeRoom() {
+        while cache.count >= cacheCapacity, let oldest = cache.min(by: { $0.value.used < $1.value.used })?.key { cache[oldest] = nil }
     }
 
     /// How many drawings to have ready at once without pushing out the ones on screen.

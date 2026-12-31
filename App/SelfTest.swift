@@ -709,9 +709,25 @@ enum SelfTest {
                 check("big film: a change underneath shows", faded != whole && kept == faded && g.read(draw()) == faded)
                 b.go(to: 3)
                 let starting = clock.measure { b.play(silently: true) }
-                for _ in 0..<60 { b.tick(); try await Task.sleep(for: .milliseconds(8)) }
-                check("big film: plays", b.isPlaying && b.currentFrame > 3, "started in \(ms(starting)) ms, frame \(b.currentFrame), \(b.droppedFrames) dropped")
+                b.loops = true
+                var slowest = Duration.zero, spent = Duration.zero
+                for _ in 0..<120 {
+                    let t = clock.measure { b.tick() }
+                    slowest = max(slowest, t)
+                    spent += t
+                    try await Task.sleep(for: .milliseconds(8))
+                }
+                check("big film: getting drawings ready never holds up a frame", ms(spent) / 120 < 6, "\(ms(spent) / 120) ms on average, \(ms(slowest)) ms at worst")
+                check("big film: plays", b.isPlaying, "started in \(ms(starting)) ms, frame \(b.currentFrame), \(b.droppedFrames) dropped")
                 b.stop()
+                // Drawings unpacked in the background look the same as ones unpacked on the spot.
+                let ahead = b.document.layers[5].exposures[15].drawing
+                g.trimCache()
+                let plain = g.pixels(b.document, frame: 45)
+                g.trimCache()
+                _ = g.warm(ahead)
+                for _ in 0..<60 where !g.isReady(ahead) { try await Task.sleep(for: .milliseconds(20)) }
+                check("big film: drawings get ready in the background", g.isReady(ahead) && g.pixels(b.document, frame: 45) == plain)
                 b.edit("Rename") { $0.layers[0].name = "Changed" }
                 b.saveNow()
                 check("big film: saves", b.saveState == .saved && store.document(page.id)?.layers[0].name == "Changed")

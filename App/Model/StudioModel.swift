@@ -649,7 +649,7 @@ final class StudioModel {
     /// Unpacks the next second of drawings a few at a time, so long films start at once and don't stutter.
     private func warmAhead() {
         let range = document.activeRange, layers = document.layers.filter(\.isVisible)
-        var left = 2, seen = 0, last: [UUID?] = Array(repeating: nil, count: layers.count)
+        var seen = 0, last: [UUID?] = Array(repeating: nil, count: layers.count)
         for step in 1...max(1, document.fps) {
             var frame = currentFrame + step
             if frame > range.last { if loops { frame = range.first + (frame - range.last - 1) % range.count } else { return } }
@@ -659,9 +659,7 @@ final class StudioModel {
                 seen += 1
                 if seen > renderer.readyLimit { return }
                 if renderer.isReady(d) { continue }
-                renderer.prewarm([d])
-                left -= 1
-                if left == 0 { return }
+                if !renderer.warm(d) { return }
             }
         }
     }
