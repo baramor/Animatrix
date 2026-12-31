@@ -23,6 +23,11 @@ struct RawCodec: TileCodec {
 
 typealias TileMap = [TileKey: Data]
 
+extension TileKey {
+    /// Holds a whole compressed photo instead of a tile. Frames of a video are kept this way, at a fraction of the size.
+    static let photo = TileKey(x: 1 << 20, y: 0)
+}
+
 /// Pixels are stored in 256-pixel tiles. Empty tiles take no space, copies share
 /// memory, and undo keeps only the tiles a stroke touched.
 enum TileGrid {

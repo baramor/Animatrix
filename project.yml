@@ -14,10 +14,21 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: Animatrix
-        CFBundleShortVersionString: "1.0"
-        CFBundleVersion: "10"
+        CFBundleShortVersionString: "1.1"
+        CFBundleVersion: "11"
         UILaunchScreen: {}
         UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: false
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.baramor.animatrix.backup
+            UTTypeDescription: Animatrix Backup
+            UTTypeConformsTo: [public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [animatrixbackup]
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Animatrix Backup
+            LSHandlerRank: Owner
+            LSItemContentTypes: [com.baramor.animatrix.backup]
         NSMicrophoneUsageDescription: Animatrix records your voice so you can animate to it.
         UIRequiresFullScreen: false
         UIApplicationSupportsIndirectInputEvents: true

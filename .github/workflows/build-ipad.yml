@@ -82,7 +82,7 @@ jobs:
             grep -q 'SELFTEST done, 0 failed' selftest.txt || break
           done
           while read -r line; do echo "$line"; sleep 0.02; done < selftest.txt; sleep 5
-          grep -E 'FAIL|big film|keeps step|cameras:' selftest.txt | sed 's/^/KEY /' || true; sleep 5
+          grep -E 'FAIL|big film|keeps step|cameras:|carry:|colors:|video:|backup:' selftest.txt | sed 's/^/KEY /' || true; sleep 5
           # If the app quit early, show where.
           grep -q 'SELFTEST done' selftest.txt || { echo "LAST WORDS"; tail -c 1500 console.txt; for i in $(seq 12); do ls ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -q Animatrix && break; sleep 10; done; ls ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports || true; xcrun simctl spawn "$IPAD" log show --last 6m --predicate 'eventMessage CONTAINS "animatrix" AND (eventMessage CONTAINS "exit" OR eventMessage CONTAINS "crash" OR eventMessage CONTAINS "signal" OR eventMessage CONTAINS "terminat")' 2>/dev/null | tail -25 | cut -c1-300 | sed 's/^/SYSLOG /'; for f in ~/Library/Logs/DiagnosticReports/Animatrix*.ips; do echo "CRASH $f"; python3 -c "
           import json,sys

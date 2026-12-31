@@ -19,7 +19,9 @@ private struct FilmView: View {
 }
 
 struct RootView: View {
-    private let store = ProjectStore(root: URL.documentsDirectory.appendingPathComponent("Films", isDirectory: true))
+    private let store = Self.films
+    private static let films = ProjectStore(root: URL.documentsDirectory.appendingPathComponent("Films", isDirectory: true))
+    @State private var backup = BackupModel(Self.films)
     @State private var film: FilmModel?
     private var studio: StudioModel? { film?.studio }
     @State private var problem: String?
@@ -29,10 +31,13 @@ struct RootView: View {
             if let film {
                 FilmView(film: film) { self.film = nil }.transition(.opacity)
             } else {
-                GalleryView(store: store) { open($0) }.transition(.opacity)
+                GalleryView(store: store, backup: backup) { open($0) }.transition(.opacity)
             }
         }
         .animation(.easeInOut(duration: 0.2), value: film == nil)
+        .modifier(BackupCover(backup: backup))
+        // A backup opened from Files, Mail or AirDrop.
+        .onOpenURL { backup.restore($0) }
         .alert("Couldn't Open Film", isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) {
             Button("OK") {}
         } message: { Text(problem ?? "") }

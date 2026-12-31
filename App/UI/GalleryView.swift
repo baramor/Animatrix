@@ -2,9 +2,11 @@ import SwiftUI
 
 struct GalleryView: View {
     let store: ProjectStore
+    let backup: BackupModel
     let open: (UUID) -> Void
     @State private var films: [ProjectStore.FilmInfo] = []
     @State private var isCreating = false
+    @State private var isRestoring = false
     @State private var renaming: ProjectStore.FilmInfo?
     @State private var deleting: ProjectStore.FilmInfo?
     @State private var name = ""
@@ -15,6 +17,15 @@ struct GalleryView: View {
             HStack {
                 Text("Animatrix").font(.system(size: 32, weight: .bold)).kerning(-0.6)
                 Spacer()
+                Menu {
+                    Button("Back Up All Films", systemImage: "externaldrive.badge.plus") { backup.backUp(films, everything: true) }.disabled(films.isEmpty)
+                    Button("Restore from Backup", systemImage: "arrow.counterclockwise") { isRestoring = true }
+                } label: {
+                    Label("Backup", systemImage: "externaldrive").fontWeight(.medium)
+                        .padding(.horizontal, 16).frame(height: 44)
+                        .background(Theme.raised, in: RoundedRectangle(cornerRadius: 11))
+                }
+                .padding(.trailing, 8)
                 Button { isCreating = true } label: {
                     Label("New Film", systemImage: "plus").fontWeight(.semibold)
                         .padding(.horizontal, 18).frame(height: 44)
@@ -42,6 +53,13 @@ struct GalleryView: View {
         .foregroundStyle(Theme.text)
         .tint(Theme.accent)
         .onAppear(perform: reload)
+        .onChange(of: backup.added) { reload() }
+        .fileImporter(isPresented: $isRestoring, allowedContentTypes: [.animatrixBackup, .data]) { result in
+            switch result {
+            case .success(let url): backup.restore(url)
+            case .failure(let error): problem = error.localizedDescription
+            }
+        }
         .sheet(isPresented: $isCreating) {
             NewFilmView { doc in attempt { try store.save(doc, changed: [:], codecTag: 1); open(doc.id) } }
         }
@@ -88,6 +106,7 @@ struct GalleryView: View {
         .contextMenu {
             Button("Rename", systemImage: "pencil") { name = film.name; renaming = film }
             Button("Duplicate", systemImage: "plus.square.on.square") { attempt { try store.duplicateFilm(film.id) } }
+            Button("Back Up", systemImage: "externaldrive.badge.plus") { backup.backUp([film], everything: false) }
             Button("Delete", systemImage: "trash", role: .destructive) { deleting = film }
         }
     }

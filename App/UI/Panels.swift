@@ -62,6 +62,7 @@ struct ColorPanel: View {
                     .background(Theme.raised, in: RoundedRectangle(cornerRadius: 8))
                     .onSubmit { if let c = RGBA(hex: hex) { model.color = c } else { hex = model.color.hex } }
             }
+            FilmColors(model: model)
             if !model.recentColors.isEmpty {
                 Text("Recent").font(.footnote).foregroundStyle(Theme.dim)
                 grid(model.recentColors) { _ in }
@@ -269,6 +270,11 @@ struct LayersPanel: View {
     let model: StudioModel
     @State private var showsLibrary = false
     @State private var showsTrace = false
+    @State private var showsCarry = false
+    @State private var isPickingVideo = false
+    @State private var isPickingMovie = false
+    @State private var movie: PhotosPickerItem?
+    @State private var video: PickedVideo?
     @State private var isPickingPhoto = false
     @State private var isPickingFile = false
     @State private var photo: PhotosPickerItem?
@@ -285,6 +291,9 @@ struct LayersPanel: View {
                     Divider()
                     Button("Photo", systemImage: "photo") { isPickingPhoto = true }
                     Button("Picture File", systemImage: "folder") { isPickingFile = true }
+                    Button("Video to Draw Over", systemImage: "film") { isPickingVideo = true }
+                    Button("Video File", systemImage: "film.stack") { isPickingMovie = true }
+                    Divider()
                     Button("From Library", systemImage: "books.vertical") { showsLibrary = true }
                 } label: {
                     Image(systemName: "plus").font(.system(size: 17, weight: .medium)).foregroundStyle(Theme.text).frame(width: 40, height: 40).contentShape(Rectangle())
@@ -303,6 +312,9 @@ struct LayersPanel: View {
         }
         .sheet(isPresented: $showsLibrary) { LibraryView(model: model).tint(Theme.accent) }
         .sheet(isPresented: $showsTrace) { TraceView(model: model).tint(Theme.accent) }
+        .sheet(isPresented: $showsCarry) { CarryView(model: model).tint(Theme.accent) }
+        .sheet(item: $video) { VideoView(model: model, video: $0).tint(Theme.accent) }
+        .modifier(VideoPickers(model: model, isPickingVideo: $isPickingVideo, isPickingMovie: $isPickingMovie, movie: $movie, video: $video))
         .photosPicker(isPresented: $isPickingPhoto, selection: $photo, matching: .images)
         .onChange(of: photo) { _, item in
             guard let item else { return }
@@ -338,7 +350,7 @@ struct LayersPanel: View {
             RoundedRectangle(cornerRadius: 2).fill(Theme.labels[min(layer.label, Theme.labels.count - 1)]).frame(width: 4, height: 28)
             VStack(alignment: .leading, spacing: 1) {
                 Text(layer.name).font(.subheadline).lineLimit(1)
-                Text((layer.isVector ? "Vector, " : "") + "\(layer.blend.title), \(Int((layer.opacity * 100).rounded()))%").font(.caption2).foregroundStyle(Theme.dim).monospacedDigit()
+                Text((layer.isVector ? "Vector, " : (layer.isVideo ? "Video, " : "")) + (layer.isGuide == true ? "Guide, " : "") + "\(layer.blend.title), \(Int((layer.opacity * 100).rounded()))%").font(.caption2).foregroundStyle(Theme.dim).monospacedDigit()
             }
             Spacer(minLength: 0)
             IconButton(title: layer.isLocked ? "Unlock \(layer.name)" : "Lock \(layer.name)", symbol: layer.isLocked ? "lock.fill" : "lock.open", size: 32) {
@@ -365,6 +377,7 @@ struct LayersPanel: View {
     private func details(_ layer: AnimLayer) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Theme.line.frame(height: 1)
+            if layer.follows != nil && !layer.isVector { carryButton("Carry Forward", isMain: true) }
             LabeledSlider(title: "Opacity", value: Binding { layer.opacity } set: { model.setOpacity($0, of: layer.id) }) { "\(Int(($0 * 100).rounded()))%" } onEnd: {
                 model.endLiveEdit("Layer Opacity")
             }
@@ -380,10 +393,15 @@ struct LayersPanel: View {
             }
             Toggle("Clip to layer below", isOn: Binding { layer.isClipped } set: { v in model.editLayer(layer.id, "Clip Layer") { $0.isClipped = v } })
                 .disabled(model.activeLayerIndex == 0)
-            if !layer.isVector { Toggle("Paint only on existing paint", isOn: Binding { layer.alphaLock } set: { v in model.editLayer(layer.id, "Alpha Lock") { $0.alphaLock = v } }) }
+            Toggle("Guide, not in the finished film", isOn: Binding { layer.isGuide == true } set: { v in model.editLayer(layer.id, "Guide Layer") { $0.isGuide = v ? true : nil } })
+            if !layer.isVector && !layer.isVideo { Toggle("Paint only on existing paint", isOn: Binding { layer.alphaLock } set: { v in model.editLayer(layer.id, "Alpha Lock") { $0.alphaLock = v } }) }
             maskControls(layer)
             Theme.line.frame(height: 1)
-            if !layer.isVector { Button("Trace to Shapes", systemImage: "scribble.variable") { showsTrace = true } }
+            if !layer.isVideo && layer.follows == nil {
+                Button("Add Details Layer", systemImage: "sparkles.rectangle.stack") { model.addDetailsLayer() }
+                if !layer.isVector && model.carryBase != nil { Button("Carry Details Forward", systemImage: "arrow.forward.to.line") { showsCarry = true } }
+            }
+            if !layer.isVector && !layer.isVideo { Button("Trace to Shapes", systemImage: "scribble.variable") { showsTrace = true } }
             Button("Library", systemImage: "books.vertical") { showsLibrary = true }
             Button("Rename", systemImage: "pencil") { name = layer.name; renaming = layer.id }
         }
@@ -391,7 +409,55 @@ struct LayersPanel: View {
     }
 }
 
+/// Photos and Files, for videos.
+private struct VideoPickers: ViewModifier {
+    let model: StudioModel
+    @Binding var isPickingVideo: Bool
+    @Binding var isPickingMovie: Bool
+    @Binding var movie: PhotosPickerItem?
+    @Binding var video: PickedVideo?
+    @State private var isCopying = false
+
+    func body(content: Content) -> some View {
+        content
+            .overlay { if isCopying { ProgressView("Getting the video…").padding(20).background(Theme.panel, in: RoundedRectangle(cornerRadius: 14)) } }
+            .photosPicker(isPresented: $isPickingVideo, selection: $movie, matching: .videos)
+            .onChange(of: movie) { _, item in
+                guard let item else { return }
+                isCopying = true
+                Task {
+                    do {
+                        if let v = try await item.loadTransferable(type: PickedVideo.self) { video = PickedVideo(url: v.url, name: "Video") } else { model.show("That video couldn't be read.") }
+                    } catch { model.show("That video couldn't be read: \(error.localizedDescription)") }
+                    isCopying = false
+                    movie = nil
+                }
+            }
+            .background {
+                Color.clear.fileImporter(isPresented: $isPickingMovie, allowedContentTypes: [.movie]) { result in
+                    switch result {
+                    case .success(let url):
+                        let scoped = url.startAccessingSecurityScopedResource()
+                        do { video = try PickedVideo.copy(url) } catch { model.show(error.localizedDescription) }
+                        if scoped { url.stopAccessingSecurityScopedResource() }
+                    case .failure(let error): model.show(error.localizedDescription)
+                    }
+                }
+            }
+    }
+}
+
 private extension LayersPanel {
+    func carryButton(_ title: String, isMain: Bool) -> some View {
+        Button { showsCarry = true } label: {
+            Label(title, systemImage: "arrow.forward.to.line").fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 40)
+                .foregroundStyle(isMain ? Theme.onAccent : Theme.text)
+                .background(isMain ? Theme.accent : Theme.raised, in: RoundedRectangle(cornerRadius: 9))
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityIdentifier("carryForward")
+    }
+
     @ViewBuilder func maskControls(_ layer: AnimLayer) -> some View {
         Theme.line.frame(height: 1)
         if let mask = layer.mask {

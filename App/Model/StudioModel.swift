@@ -149,6 +149,8 @@ final class StudioModel {
     @ObservationIgnored var fitCanvas: (() -> Void)?
     /// Tells the film that this scene's length or picture may have changed.
     @ObservationIgnored var onSave: (() -> Void)?
+    /// Reaches the film's other scenes, for changes that apply everywhere.
+    @ObservationIgnored var otherScenes: OtherScenes?
     @ObservationIgnored private var history = History()
     @ObservationIgnored private var centerCache: (drawing: UUID, revision: Int, center: CGPoint?)?
     @ObservationIgnored private var editStart: AnimDocument?
@@ -392,6 +394,7 @@ final class StudioModel {
         if layer.isLocked { show("“\(layer.name)” is locked."); return false }
         if !layer.isVisible { show("“\(layer.name)” is hidden."); return false }
         if isMasking { return true }
+        if layer.isVideo { show("“\(layer.name)” is a video. Pick another layer to draw over it."); return false }
         // Artwork is drawn in its rest pose; paint on a bent picture would land in the wrong place.
         if !tool.needsRig, !showsRest, let rig = activeRig, !rig.pose(at: Double(currentFrame)).isRest {
             showsRest = true
@@ -680,6 +683,7 @@ final class StudioModel {
     }
 
     func addDrawing() {
+        if activeLayer?.isVideo == true { show("This is a video layer. Pick the layer you're drawing on first."); return }
         var start = currentFrame
         editActiveLayer("Add Drawing") { start = $0.addDrawing(UUID(), at: currentFrame, length: newDrawingLength) }
         go(to: start)
@@ -711,6 +715,7 @@ final class StudioModel {
         var start = currentFrame
         if isVector && copiedArt == nil { show("That drawing is painted, so it can't go on a vector layer."); return }
         guard copied != nil || copiedArt != nil else { return }
+        if activeLayer?.isVideo == true { show("Pick another layer to paste onto."); return }
         editActiveLayer("Paste Drawing", art: isVector ? copiedArt.map { [id: $0] } ?? [:] : [:]) {
             if !isVector { if let copiedArt { renderer.paintArt(copiedArt, into: id) } else if let copied { renderer.setTiles(copied, for: id) } }
             start = $0.addDrawing(id, at: currentFrame, length: newDrawingLength)
@@ -1010,6 +1015,7 @@ final class StudioModel {
             copy.exposures[n].id = UUID()
             copy.exposures[n].drawing = new
         }
+        if let marks = copy.carried { copy.carried = Dictionary(uniqueKeysWithValues: ids.compactMap { old, new in marks[old.uuidString].map { (new.uuidString, $0) } }) }
         if let mask = copy.mask {
             copy.mask?.drawing = UUID()
             renderer.copyDrawing(from: mask.drawing, to: copy.mask!.drawing)

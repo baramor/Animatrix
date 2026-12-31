@@ -86,17 +86,69 @@ final class FilmModel {
         } catch { say("Could not go back: \(error.localizedDescription)") }
     }
 
-    private static func load(_ scene: UUID, _ film: Film, _ store: ProjectStore) throws -> StudioModel {
+    private static func load(_ scene: UUID, _ film: Film, _ store: ProjectStore, palette: [LinkedColor]? = nil) throws -> StudioModel {
         let place = store.sceneStore(scene, in: film.id)
         var loaded = try place.load(scene, codecTag: LZ4Codec().tag)
         // Keep every file when the backup was used: the damaged save may have needed them.
         if !loaded.usedBackup { place.removeUnusedDrawings(loaded.document) }
         loaded.document.name = film.name
         loaded.document.fps = film.fps
+        // Every scene shares the list of colors, but one changed in a single scene stays changed only there.
+        if let palette { let own = loaded.document.palette ?? []; loaded.document.palette = palette.map { c in own.first { $0.id == c.id } ?? c }; if palette.isEmpty { loaded.document.palette = nil } }
         return try StudioModel(loaded: loaded, store: place)
     }
 
-    private func watch() { studio.onSave = { [weak self] in self?.sceneSaved() } }
+    private func watch() {
+        studio.onSave = { [weak self] in self?.sceneSaved() }
+        linkScenes()
+    }
+
+    /// Lets the open scene change a color in the others.
+    private func linkScenes() {
+        let ids = film.scenes.map(\.id).filter { $0 != current }, store = store, id = film.id
+        studio.otherScenes = OtherScenes(count: ids.count, prepare: { [weak self] in
+            guard let self, settle() else { return false }
+            do { lastVersion = try store.saveVersion(of: film.id, name: "Before changing a color").date; return true } catch { return false }
+        }, recolor: { entry, to, palette, report in
+            var changed = 0
+            for (n, scene) in ids.enumerated() {
+                changed += try Self.recolor(scene, in: id, store, entry.color, to, palette)
+                report(Double(n + 1) / Double(ids.count))
+            }
+            return changed
+        }, finished: { [weak self] in self?.pictures += 1 })
+    }
+
+    /// Changes a color in a scene that isn't open.
+    nonisolated private static func recolor(_ scene: UUID, in film: UUID, _ store: ProjectStore, _ from: RGBA, _ to: RGBA, _ palette: [LinkedColor]) throws -> Int {
+        try Task.checkCancellation()
+        let place = store.sceneStore(scene, in: film), codec = LZ4Codec()
+        let loaded = try place.load(scene, codecTag: codec.tag)
+        var doc = loaded.document
+        let drawings = doc.coloredDrawings
+        let made = try StudioModel.recolored(loaded.tiles.filter { drawings.contains($0.key) }.map { ($0.key, $0.value) }, doc.width, doc.height, codec, from, to) { _ in }
+        var ids: [UUID: UUID] = [:], tiles: [UUID: TileMap] = [:], arts: [UUID: VectorArt] = [:]
+        for (old, map) in made { let new = UUID(); ids[old] = new; tiles[new] = map }
+        for d in drawings { if let art = doc.vectors[d], let new = Recolor.apply(art, from: from, to: to) { arts[d] = new } }
+        doc.replaceDrawings(ids)
+        doc.palette = palette
+        doc.modified = Date()
+        try place.save(doc, changed: tiles, vectors: arts, codecTag: codec.tag, thumbnail: recolored(place.thumbnailURL(scene), from, to))
+        return ids.count + arts.count
+    }
+
+    /// The scene's picture, recolored the same way, so the storyboard is right at once.
+    nonisolated private static func recolored(_ thumbnail: URL, _ from: RGBA, _ to: RGBA) -> Data? {
+        guard let image = UIImage(contentsOfFile: thumbnail.path)?.cgImage else { return nil }
+        let w = image.width, h = image.height, codec = RawCodec()
+        var map = Bitmap(width: w, height: h)
+        map.px.withUnsafeMutableBytes { p in
+            let c = CGContext(data: p.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: PixelImage.space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            c?.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        }
+        guard let new = Recolor.apply(map.tiles(codec: codec), width: w, height: h, codec: codec, from: from, to: to) else { return nil }
+        return PixelImage.make(Data(Bitmap(new, width: w, height: h, codec: codec).px), width: w, height: h).flatMap { UIImage(cgImage: $0).pngData() }
+    }
 
     var current: UUID { studio.document.id }
     var currentIndex: Int { film.index(of: current) ?? 0 }
@@ -135,7 +187,7 @@ final class FilmModel {
         guard scene != current else { return true }
         guard settle() else { return false }
         do {
-            let next = try Self.load(scene, film, store)
+            let next = try Self.load(scene, film, store, palette: studio.document.palette ?? [])
             next.color = studio.color
             (next.loops, next.speed, next.copiedEffects, next.showsEffects) = (studio.loops, studio.speed, studio.copiedEffects, studio.showsEffects)
             studio.onSave = nil
@@ -181,6 +233,7 @@ final class FilmModel {
     }
 
     private func listChanged() {
+        linkScenes()
         canUndo = !past.isEmpty
         canRedo = !future.isEmpty
         film.modified = Date()
@@ -228,6 +281,7 @@ final class FilmModel {
         var doc = AnimDocument.new(name: film.name, width: like.width, height: like.height, fps: film.fps)
         doc.background = like.background
         doc.transparentBackground = like.transparentBackground
+        doc.palette = like.palette
         do {
             try store.sceneStore(doc.id, in: film.id).save(doc, changed: [:], codecTag: LZ4Codec().tag)
             insert(SceneEntry(id: doc.id, name: film.nextName, frames: doc.filmFrames), after: id)

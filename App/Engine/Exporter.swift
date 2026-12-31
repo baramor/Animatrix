@@ -43,12 +43,22 @@ enum ExportError: LocalizedError {
 @MainActor
 struct Exporter {
     let renderer: Renderer
+    /// Guide layers never reach the finished film.
     let document: AnimDocument
     let currentFrame: Int
     let options: ExportOptions
     var sounds: [String: Sound] = [:]
     /// Set to export the whole film instead of one scene.
     var reel: FilmReel?
+
+    init(renderer: Renderer, document: AnimDocument, currentFrame: Int, options: ExportOptions, sounds: [String: Sound] = [:], reel: FilmReel? = nil) {
+        self.renderer = renderer
+        self.document = document.withoutGuides
+        self.currentFrame = currentFrame
+        self.options = options
+        self.sounds = sounds
+        self.reel = reel
+    }
 
     /// Video encoders need even dimensions.
     var outputSize: (w: Int, h: Int) {

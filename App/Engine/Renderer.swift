@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 import Metal
 import os
 import QuartzCore
@@ -264,6 +265,11 @@ final class Renderer {
     /// Unpacks a whole drawing, sharing the tiles out between the processor's cores.
     nonisolated private static func unpack(_ map: TileMap, into t: MTLTexture, _ codec: TileCodec) {
         let w = t.width, h = t.height, blank = Data(count: TileGrid.side * TileGrid.side * 4)
+        if let photo = map[.photo] {
+            let page = PixelImage.page(photo, width: w, height: h) ?? Data(count: w * h * 4)
+            page.withUnsafeBytes { t.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: w * 4) }
+            return
+        }
         let keys = TileGrid.keys(in: CGRect(x: 0, y: 0, width: w, height: h), width: w, height: h)
         DispatchQueue.concurrentPerform(iterations: keys.count) { n in
             let key = keys[n], s = TileGrid.size(of: key, width: w, height: h)
@@ -1168,11 +1174,33 @@ enum PixelImage {
                        provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
+    /// A photo fitted to the middle of a see-through page.
+    static func page(_ photo: Data, width: Int, height: Int) -> Data? {
+        guard let source = CGImageSourceCreateWithData(photo as CFData, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        var out = Data(count: width * height * 4)
+        let isDrawn = out.withUnsafeMutableBytes { p -> Bool in
+            guard let c = CGContext(data: p.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            let k = min(Double(width) / Double(image.width), Double(height) / Double(image.height)), w = Double(image.width) * k, h = Double(image.height) * k
+            c.interpolationQuality = .medium
+            c.draw(image, in: CGRect(x: (Double(width) - w) / 2, y: (Double(height) - h) / 2, width: w, height: h))
+            return true
+        }
+        return isDrawn ? out : nil
+    }
+
+    static func jpeg(_ image: CGImage, quality: Double) -> Data? {
+        let out = NSMutableData()
+        guard let d = CGImageDestinationCreateWithData(out, "public.jpeg" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(d, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+        return CGImageDestinationFinalize(d) ? out as Data : nil
+    }
+
     /// A small picture of one drawing, made from its tiles without using the GPU.
     static func thumbnail(_ tiles: TileMap, width: Int, height: Int, maxSide: Int, codec: LZ4Codec) -> CGImage? {
         guard !tiles.isEmpty else { return nil }
         let step = max(1, max(width, height) / maxSide)
         let w = max(1, width / step), h = max(1, height / step)
+        if let photo = tiles[.photo] { return page(photo, width: w, height: h).flatMap { make($0, width: w, height: h) } }
         var sum = [Int32](repeating: 0, count: w * h * 4)
         // Sample a few pixels per cell so thin lines still show.
         let stride = max(1, step / 4)

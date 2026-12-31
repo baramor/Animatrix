@@ -75,6 +75,66 @@ final class StudioUITests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
+    /// Draws a stripe on the first ball and sends it along to the others.
+    func testCarryDetails() {
+        for _ in 0..<8 { app.buttons["Previous drawing"].firstMatch.tap() }
+        at(0.77, 0.45).press(forDuration: 0.05, thenDragTo: at(0.77, 0.1))
+        at(0.77, 0.45).press(forDuration: 0.05, thenDragTo: at(0.77, 0.1))
+        sleep(1)
+        app.buttons["Add Details Layer"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)).tap()
+        for _ in 0..<2 { at(0.77, 0.2).press(forDuration: 0.05, thenDragTo: at(0.77, 0.6)) }
+        let carry = app.buttons["carryForward"].firstMatch
+        XCTAssertTrue(carry.waitForExistence(timeout: 5), "a details layer offers to carry forward")
+        at(0.285, 0.54).press(forDuration: 0.05, thenDragTo: at(0.333, 0.54))
+        shot("details")
+        carry.tap()
+        XCTAssertTrue(app.buttons["Carry"].waitForExistence(timeout: 5))
+        sleep(1)
+        shot("carry_sheet")
+        app.buttons["Carry"].tap()
+        let done = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Added details to 7'")).firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 60), "every other drawing got them")
+        for _ in 0..<6 { app.buttons["Forward one frame"].tap() }
+        shot("carried")
+        app.buttons["Undo"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Redo"].firstMatch.isEnabled)
+    }
+
+    /// Names a color, changes it, and looks at the backup menu.
+    func testFilmColorsAndBackup() {
+        app.buttons["Close Layers"].firstMatch.tap()
+        app.buttons["Color"].firstMatch.tap()
+        let hex = app.textFields["Hex"].firstMatch
+        XCTAssertTrue(hex.waitForExistence(timeout: 5))
+        hex.tap(withNumberOfTaps: 3, numberOfTouches: 1)
+        hex.typeText("E88A3C\n")
+        app.buttons["Name this color"].firstMatch.tap()
+        let name = app.alerts.textFields.firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.typeText("Ball")
+        app.alerts.buttons["Add"].tap()
+        let change = app.buttons["Change Ball"].firstMatch
+        XCTAssertTrue(change.waitForExistence(timeout: 5))
+        shot("film_colors")
+        change.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let new = app.textFields["Hex"].firstMatch
+        XCTAssertTrue(app.buttons["Change Everywhere"].waitForExistence(timeout: 5))
+        new.tap(withNumberOfTaps: 3, numberOfTouches: 1)
+        new.typeText("8E4FD0")
+        shot("change_color")
+        app.buttons["Change Everywhere"].tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Ball changed in 8'")).firstMatch.waitForExistence(timeout: 60), "all eight balls changed")
+        shot("color_changed")
+        app.buttons["Projects"].firstMatch.tap()
+        let backup = app.buttons["Backup"].firstMatch
+        XCTAssertTrue(backup.waitForExistence(timeout: 15))
+        backup.tap()
+        app.buttons["Back Up All Films"].firstMatch.tap()
+        sleep(6)
+        shot("backup")
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
     /// Hold still at the end of a stroke, on a painted and a vector layer.
     func testQuickShape() {
         app.buttons["Brushes"].tap()

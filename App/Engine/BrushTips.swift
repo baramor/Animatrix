@@ -3,7 +3,7 @@ import UIKit
 
 /// Brush tips kept on this iPad, shared by every film.
 enum BrushTips {
-    private static var folder: URL { URL.applicationSupportDirectory.appendingPathComponent("BrushTips", isDirectory: true) }
+    static var folder: URL { URL.applicationSupportDirectory.appendingPathComponent("BrushTips", isDirectory: true) }
     private static func file(_ name: String) -> URL { folder.appendingPathComponent(name + ".tip") }
     @MainActor private static var pictures: [String: UIImage] = [:]
 

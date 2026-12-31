@@ -736,6 +736,181 @@ enum SelfTest {
                 seed.soundPlayer.shutDown()
             }
 
+            // Details drawn on a ball follow it through its other drawings.
+            func settle(_ m: StudioModel) async throws { for _ in 0..<1500 where m.busy != nil { try await Task.sleep(for: .milliseconds(20)) } }
+            func colorAt(_ m: StudioModel, _ frame: Int, _ x: Double, _ y: Double) -> [Int] {
+                let p = m.renderer.pixels(m.document, frame: frame), i = (Int(y) * m.document.width + Int(x)) * 4
+                return p[i..<i + 3].map { Int($0) }
+            }
+            func close(_ a: [Int], _ b: [Int], _ slack: Int = 12) -> Bool { zip(a, b).allSatisfy { abs($0 - $1) <= slack } }
+            var clip: URL?
+            do {
+                let page = AnimDocument.new(name: "Carry", width: 960, height: 540, fps: 12)
+                try store.save(page, changed: [:], codecTag: 1)
+                let c = try StudioModel(loaded: store.load(page.id, codecTag: 1), store: store)
+                c.brushID = Brush.presets[2].id
+                c.newDrawingLength = 2
+                // Center, half width and half height for each drawing.
+                let balls = [(150.0, 400.0, 60.0, 60.0), (300, 180, 50, 70), (450, 430, 80, 42), (620, 200, 54, 66), (800, 380, 60, 60)]
+                func ellipse(_ b: (Double, Double, Double, Double)) {
+                    c.color = RGBA(hex: "202030")!
+                    c.paint("Ball") { id in
+                        c.renderer.beginStroke()
+                        c.renderer.add(ShapeKind.ellipse.stamps(from: CGPoint(x: b.0 - b.2, y: b.1 - b.3), to: CGPoint(x: b.0 + b.2, y: b.1 + b.3), even: false, brush: c.brush), brush: c.brush)
+                        return c.renderer.commitStroke(to: id, paint: c.currentPaint)
+                    }
+                    c.color = RGBA(hex: "E88A3C")!
+                    c.fill(at: CGPoint(x: b.0, y: b.1))
+                }
+                for (n, b) in balls.enumerated() { if n > 0 { c.addDrawing() }; ellipse(b) }
+                let ball = c.activeLayerID
+                c.go(to: 0)
+                c.addDetailsLayer()
+                check("carry: a details layer above, kept inside the paint", c.activeLayer?.follows == ball && c.activeLayer?.isClipped == true && c.activeLayer?.exposures == [Exposure(id: c.activeLayer!.exposures[0].id, drawing: c.activeLayer!.exposures[0].drawing, start: 0, length: 2)] && c.carryProblem != nil)
+                func spot(_ x: Double, _ y: Double) {
+                    c.color = RGBA(hex: "2040E0")!
+                    c.brush.size = 22
+                    c.paint("Spot") { id in
+                        c.renderer.beginStroke()
+                        c.renderer.add(ShapeKind.line.stamps(from: CGPoint(x: x - 6, y: y), to: CGPoint(x: x + 6, y: y), even: false, brush: c.brush), brush: c.brush)
+                        return c.renderer.commitStroke(to: id, paint: c.currentPaint)
+                    }
+                }
+                spot(150 + 30, 400 - 24)
+                let clock = ContinuousClock(), began = clock.now
+                c.carryDetails(.forward, limit: nil, turning: .automatic, degrees: 0)
+                try await settle(c)
+                let took = clock.now - began
+                let blue = [32, 64, 224], orange = [232, 138, 60]
+                let hits = balls.enumerated().map { n, b in colorAt(c, n * 2, b.0 + b.2 * 0.5, b.1 - b.3 * 0.4) }
+                let misses = balls.enumerated().map { n, b in colorAt(c, n * 2 + 1, b.0 - b.2 * 0.5, b.1 + b.3 * 0.4) }
+                check("carry: the spot is on every ball", hits.allSatisfy { close($0, blue) } && misses.allSatisfy { close($0, orange) }, "\(hits) in \(took)")
+                check("carry: the ball isn't changed", c.document.layers[0].exposures.count == 5 && c.activeLayer?.exposures.count == 5 && c.activeLayer?.carried?.count == 4)
+                // Fix one by hand: carrying on from there leaves the ones before it, and it is met from behind.
+                c.go(to: 6)
+                spot(620 - 27, 200 + 26)
+                let mine = c.activeExposure?.drawing
+                c.carryDetails(.forward, limit: nil, turning: .automatic, degrees: 0)
+                try await settle(c)
+                check("carry: corrections carry on", close(colorAt(c, 8, 800 - 30, 380 + 24), blue) && close(colorAt(c, 4, 450 - 40, 430 + 17), orange) && c.document.layers[1].exposure(at: 6)?.drawing == mine)
+                c.undo()
+                check("carry: undo", close(colorAt(c, 8, 800 - 30, 380 + 24), orange))
+                c.go(to: 0)
+                c.carryDetails(.forward, limit: 1, turning: .spin, degrees: 180)
+                try await settle(c)
+                check("carry: spins within the shape", close(colorAt(c, 2, 300 - 25, 180 + 28), blue) && close(colorAt(c, 2, 300 + 25, 180 - 28), orange))
+                c.undo()
+
+                // A named color changes everywhere, and comes back.
+                c.activate(ball)
+                c.color = RGBA(hex: "E88A3C")!
+                c.addLinkedColor("Ball")
+                c.changeLinkedColor(c.palette[0].id, to: RGBA(hex: "30A050")!, everywhere: false)
+                try await settle(c)
+                let green = balls.enumerated().map { n, b in colorAt(c, n * 2, b.0 - b.2 * 0.5, b.1 - b.3 * 0.4) }
+                check("colors: changed in every drawing", green.allSatisfy { close($0, [48, 160, 80], 3) } && close(colorAt(c, 0, 180, 376), blue) && c.palette[0].color.hex == "30A050" && c.color.hex == "30A050", "\(green)")
+                c.go(to: 0)
+                check("colors: carried details still count as carried", c.document.layers[1].carried?.count == 4)
+                c.undo()
+                check("colors: undo", close(colorAt(c, 4, 450 - 40, 430), orange) && c.palette[0].color.hex == "E88A3C")
+
+                // Its film becomes a video to draw over.
+                clip = try await Exporter(renderer: c.renderer, document: c.document, currentFrame: 0, options: ExportOptions(format: .mp4)).run { _ in }
+                c.saveNow()
+                c.soundPlayer.shutDown()
+            }
+            do {
+                let page = AnimDocument.new(name: "Over video", width: 1200, height: 540, fps: 24)
+                try store.save(page, changed: [:], codecTag: 1)
+                let v = try StudioModel(loaded: store.load(page.id, codecTag: 1), store: store)
+                let drawing = v.activeLayerID
+                let info = try await VideoFrames.info(clip!)
+                check("video: can be read", abs(info.seconds - 10.0 / 12) < 0.05 && !info.hasSound, "\(info)")
+                v.addVideo(try PickedVideo.copy(clip!), from: 0, seconds: info.seconds, step: 1, withSound: false)
+                try await settle(v)
+                let layer = v.document.layers[0]
+                check("video: a guide under the drawing layer", layer.isVideo && layer.isGuide == true && v.activeLayerID == drawing && layer.exposures.last?.end == 20 && v.document.filmFrames == 2, "\(layer.exposures.count) pictures, ends at \(layer.exposures.last?.end ?? 0)")
+                v.setOpacity(1, of: layer.id)
+                v.endLiveEdit("Opacity")
+                // Fitted in the middle of a wider page: 120 pixels in from the left. Two film frames for each frame of the clip.
+                let seen = colorAt(v, 1, 120 + 150, 400), later = colorAt(v, 17, 120 + 800, 380), beside = colorAt(v, 1, 40, 400)
+                check("video: right picture at the right time", close(seen, [232, 138, 60], 26) && close(later, [232, 138, 60], 26) && beside == [255, 255, 255], "\(seen) \(later) \(beside)")
+                check("video: left out of exports", close(({ let i = v.renderer.image(v.document.withoutGuides, frame: 1)!.dataProvider!.data! as Data; let at = (400 * 1200 + 270) * 4; return i[at..<at + 3].map { Int($0) } })(), [255, 255, 255], 0))
+                v.activate(layer.id)
+                check("video: can't be painted on", !v.canPaint())
+                v.saveNow()
+                let back = try store.load(page.id, codecTag: 1)
+                let size = back.tiles.values.reduce(0) { $0 + $1.values.reduce(0) { $0 + $1.count } }
+                check("video: saved with the film", back.document.layers[0].isVideo && back.tiles.count == layer.exposures.count && back.lostDrawings == 0, "\(size / 1024) KB")
+                v.undo(); v.undo()
+                check("video: undo", v.document.layers.count == 1)
+                // Video files with sound bring it along.
+                let talk = AnimDocument.new(name: "Talk", width: 320, height: 240, fps: 12)
+                try store.save(talk, changed: [:], codecTag: 1)
+                let t = try StudioModel(loaded: store.load(talk.id, codecTag: 1), store: store)
+                await t.importSound(try voice(), name: "Voice", at: 0)
+                let spoken = try await Exporter(renderer: t.renderer, document: t.document, currentFrame: 0, options: ExportOptions(format: .mov), sounds: t.sounds).run { _ in }
+                v.addVideo(try PickedVideo.copy(spoken), from: 0.2, seconds: 1, step: 2, withSound: true)
+                try await settle(v)
+                for _ in 0..<200 where v.document.audioTracks.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+                let heard = v.document.audioTracks.first?.clips.first
+                check("video: its sound comes along", heard != nil && abs(heard!.duration - 1) < 0.1 && (heard.flatMap { v.sounds[$0.file]?.peaks.max() } ?? 0) > 0.2, "\(heard?.duration ?? 0) s")
+                t.soundPlayer.shutDown()
+                v.soundPlayer.shutDown()
+            }
+
+            // A backup taken from one place opens in another.
+            do {
+                let there = ProjectStore(root: root.appendingPathComponent("Elsewhere", isDirectory: true)), all = store.films()
+                let film = all.first { $0.name == "Carry" }!
+                let file = FileManager.default.temporaryDirectory.appendingPathComponent("test-\(UUID().uuidString).\(Backup.fileExtension)")
+                try store.backUp([film.id], to: file)
+                let got = try there.restore(file)
+                let a = try store.load(film.id, codecTag: 1), b = try there.load(film.id, codecTag: 1)
+                check("backup: the same film comes back", got.films == ["Carry"] && a.tiles == b.tiles && a.document == b.document && b.lostDrawings == 0, "\((try? Data(contentsOf: file).count) ?? 0) bytes")
+                let keeper = BackupModel(store)
+                keeper.backUp([film], everything: false)
+                for _ in 0..<300 where keeper.isBusy || keeper.ready == nil { try await Task.sleep(for: .milliseconds(20)) }
+                check("backup: ready to save somewhere", keeper.ready?.lastPathComponent.hasPrefix("Carry ") == true, keeper.ready?.lastPathComponent ?? keeper.message ?? "")
+                let before = store.films().count
+                if let ready = keeper.ready { keeper.restore(ready) }
+                for _ in 0..<300 where keeper.isBusy || keeper.message == nil { try await Task.sleep(for: .milliseconds(20)) }
+                check("backup: restoring never replaces a film", store.films().count == before + 1 && keeper.message?.contains("from backup") == true, keeper.message ?? "")
+                keeper.finished()
+            }
+
+            // One color, two scenes.
+            do {
+                let page = AnimDocument.new(name: "Two scenes", width: 300, height: 200, fps: 12)
+                try store.save(page, changed: [:], codecTag: 1)
+                let f = try FilmModel(page.id, store: store)
+                func block() {
+                    let m = f.studio
+                    m.brushID = Brush.presets[2].id
+                    m.color = RGBA(hex: "C04040")!
+                    m.paint("Block") { id in
+                        m.renderer.beginStroke()
+                        m.renderer.add(ShapeKind.line.stamps(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 100), even: false, brush: m.brush), brush: m.brush)
+                        return m.renderer.commitStroke(to: id, paint: m.currentPaint)
+                    }
+                }
+                block()
+                f.studio.addLinkedColor("Shirt")
+                f.addScene(opens: true)
+                let second = f.current
+                block()
+                check("colors: scenes share the list", f.studio.palette.first?.name == "Shirt" && f.studio.otherScenes?.count == 1)
+                f.studio.changeLinkedColor(f.studio.palette[0].id, to: RGBA(hex: "4040C0")!, everywhere: true)
+                try await settle(f.studio)
+                let here = colorAt(f.studio, 0, 150, 100)
+                f.open(page.id)
+                let there = colorAt(f.studio, 0, 150, 100), listed = f.studio.palette[0].color.hex
+                f.open(second)
+                check("colors: the whole film changes", close(here, [64, 64, 192], 2) && close(there, [64, 64, 192], 2) && listed == "4040C0" && f.studio.palette[0].color.hex == "4040C0", "\(here) \(there)")
+                check("colors: a version is kept first", store.versions(of: page.id).contains { $0.name == "Before changing a color" })
+                _ = f.close()
+            }
+
             // A film of three scenes: red, blue, then a small green one, told apart by their backgrounds.
             do {
                 var first = AnimDocument.new(name: "Scenes", width: 400, height: 200, fps: 10)

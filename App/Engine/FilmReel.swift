@@ -43,7 +43,7 @@ final class FilmReel {
             let id = plan.parts[i].id
             let loaded = try await fetch(id).value
             loading[id] = nil
-            var doc = loaded.document
+            var doc = loaded.document.withoutGuides
             doc.fps = film.fps
             if scenes[id] == nil { scenes[id] = Scene(document: doc, renderer: try Renderer(width: doc.width, height: doc.height, tiles: loaded.tiles)) }
         }

@@ -3,7 +3,7 @@ import SwiftUI
 /// Slower jobs that make new artwork from what's there: in-betweens, tracing, pictures and library assets.
 extension StudioModel {
     /// Runs work off the main thread behind a progress note with a Cancel button.
-    private func work<T: Sendable>(_ title: String, _ job: @escaping @Sendable (@escaping @Sendable (Double) -> Void) async throws -> T, then: @escaping (T) -> Void) {
+    func work<T: Sendable>(_ title: String, _ job: @escaping @Sendable (@escaping @Sendable (Double) -> Void) async throws -> T, then: @escaping (T) -> Void) {
         guard busy == nil else { return }
         stop()
         finishSelection()
@@ -34,6 +34,7 @@ extension StudioModel {
     /// Why in-betweens can't be made here, or nil if they can.
     var inBetweenProblem: String? {
         guard let l = activeLayer else { return "Pick a layer first." }
+        if l.isVideo { return "A video already has every frame." }
         if l.isVector { return "Vector drawings don't need this: turn on Morph in the Shapes panel instead." }
         if l.isLocked { return "“\(l.name)” is locked." }
         guard let i = l.exposureIndex(at: currentFrame) else { return "Move the playhead onto a drawing." }
@@ -80,7 +81,7 @@ extension StudioModel {
 
     /// The drawing under the playhead as pixels, ready for a preview.
     func tracingSource() -> (tiles: TileMap, width: Int, height: Int, codec: LZ4Codec)? {
-        guard let e = activeExposure, !isVector, !renderer.isEmpty(e.drawing) else { return nil }
+        guard let e = activeExposure, !isVector, activeLayer?.isVideo != true, !renderer.isEmpty(e.drawing) else { return nil }
         return (renderer.tiles[e.drawing] ?? [:], document.width, document.height, renderer.codec)
     }
 
@@ -167,6 +168,7 @@ extension StudioModel {
     func saveAsset(_ part: AnimDocument.AssetPart, name: String) {
         finishSelection()
         finishPen()
+        if activeLayer?.isVideo == true { show("Videos can't go in the library."); return }
         guard let asset = document.asset(part, layer: activeLayerID, frame: currentFrame, name: name) else { show("There's nothing here to save."); return }
         var tiles: [UUID: TileMap] = [:]
         for d in asset.drawingIDs { if let t = renderer.tiles[d], !t.isEmpty { tiles[d] = t } }
