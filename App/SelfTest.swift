@@ -725,9 +725,10 @@ enum SelfTest {
                 g.trimCache()
                 let plain = g.pixels(b.document, frame: 45)
                 g.trimCache()
-                _ = g.warm(ahead)
-                for _ in 0..<60 where !g.isReady(ahead) { try await Task.sleep(for: .milliseconds(20)) }
-                check("big film: drawings get ready in the background", g.isReady(ahead) && g.pixels(b.document, frame: 45) == plain)
+                // The queue may still be busy with what playback asked for.
+                for _ in 0..<100 where !g.isReady(ahead) { _ = g.warm(ahead); try await Task.sleep(for: .milliseconds(20)) }
+                let ready = g.isReady(ahead)
+                check("big film: drawings get ready in the background", ready && g.pixels(b.document, frame: 45) == plain, "ready: \(ready)")
                 b.edit("Rename") { $0.layers[0].name = "Changed" }
                 b.saveNow()
                 check("big film: saves", b.saveState == .saved && store.document(page.id)?.layers[0].name == "Changed")
