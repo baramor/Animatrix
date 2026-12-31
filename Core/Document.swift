@@ -111,9 +111,17 @@ struct AnimLayer: Codable, Hashable, Identifiable {
     var weights: [WeightDab]?
     var effects: [Effect]?
     var mask: LayerMask?
+    /// Shown while working but left out of the finished film.
+    var isGuide: Bool?
+    /// The layer whose drawings these details belong to.
+    var follows: UUID?
+    /// Drawings made by Carry Forward, with a mark that tells if they were touched since.
+    var carried: [String: Int]?
 
-    enum Kind: String, Codable { case vector }
+    enum Kind: String, Codable { case vector, video }
     var isVector: Bool { kind == .vector }
+    /// Frames of a video, to draw over.
+    var isVideo: Bool { kind == .video }
 }
 
 /// Hides part of a layer without erasing it. Paint in the mask's drawing is what's hidden.
@@ -149,6 +157,8 @@ struct AnimDocument: Codable, Hashable, Identifiable {
     /// Applied to the finished picture, after the camera.
     var pictureEffects: [Effect]?
     var perspective: PerspectiveGuide?
+    /// Named colors that can be changed everywhere at once.
+    var palette: [LinkedColor]?
     /// When true the film is only as long as its drawings, however long the sound is.
     var ignoresAudioLength: Bool?
     var created = Date()
@@ -157,7 +167,7 @@ struct AnimDocument: Codable, Hashable, Identifiable {
     var vectors: [UUID: VectorArt] = [:]
 
     enum CodingKeys: String, CodingKey {
-        case formatVersion, id, name, width, height, fps, background, transparentBackground, layers, playbackRange, camera, moreCameras, cameraCuts, audio, rigs, pictureEffects, perspective, ignoresAudioLength, created, modified
+        case formatVersion, id, name, width, height, fps, background, transparentBackground, layers, playbackRange, camera, moreCameras, cameraCuts, audio, rigs, pictureEffects, perspective, palette, ignoresAudioLength, created, modified
     }
 
     static let frameRates = [12, 15, 24, 25, 30, 48, 60]
@@ -183,6 +193,16 @@ struct AnimDocument: Codable, Hashable, Identifiable {
         let first = min(max(r.first, 0), end)
         return FrameRange(first: first, last: min(max(r.last, first), end))
     }
+
+    /// The scene as it appears in the finished film.
+    var withoutGuides: AnimDocument {
+        guard layers.contains(where: { $0.isGuide == true }) else { return self }
+        var out = self
+        out.layers.removeAll { $0.isGuide == true }
+        return out
+    }
+    /// Length of the finished scene, however long a video being drawn over is.
+    var filmFrames: Int { withoutGuides.frameCount }
 
     var audioTracks: [AudioTrack] { audio ?? [] }
     var audioFiles: Set<String> { Set(audioTracks.flatMap { $0.clips.map(\.file) }) }

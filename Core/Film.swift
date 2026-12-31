@@ -62,7 +62,7 @@ struct Film: Codable, Hashable, Identifiable {
     /// Films from before scenes existed have one.
     init(_ doc: AnimDocument) {
         (id, name, fps, modified) = (doc.id, doc.name, doc.fps, doc.modified)
-        scenes = [SceneEntry(id: doc.id, name: "Scene 1", frames: doc.frameCount)]
+        scenes = [SceneEntry(id: doc.id, name: "Scene 1", frames: doc.filmFrames)]
     }
 
     func index(of scene: UUID) -> Int? { scenes.firstIndex { $0.id == scene } }
@@ -231,12 +231,12 @@ extension ProjectStore {
             guard let doc = document(id) else { throw StoreError.unreadable(folder(id).lastPathComponent) }
             film = Film(doc)
             for d in ProjectStore(root: scenesFolder(id)).list().sorted(by: { $0.created < $1.created }) {
-                film.scenes.append(SceneEntry(id: d.id, name: film.nextName, frames: d.frameCount))
+                film.scenes.append(SceneEntry(id: d.id, name: film.nextName, frames: d.filmFrames))
             }
         }
         film.id = id
         for i in film.scenes.indices {
-            if let d = sceneStore(film.scenes[i].id, in: id).document(film.scenes[i].id) { film.scenes[i].frames = d.frameCount }
+            if let d = sceneStore(film.scenes[i].id, in: id).document(film.scenes[i].id) { film.scenes[i].frames = d.filmFrames }
         }
         return (film, known?.isBackup == true || (known == nil && film.scenes.count > 1))
     }

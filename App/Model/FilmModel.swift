@@ -107,7 +107,7 @@ final class FilmModel {
         film.name = studio.document.name
         film.fps = studio.document.fps
         film.modified = Date()
-        if let i = film.index(of: current) { film.scenes[i].frames = studio.document.frameCount }
+        if let i = film.index(of: current) { film.scenes[i].frames = studio.document.filmFrames }
         pictures += 1
         if save() { keepVersion(every: 20) }
     }
@@ -216,7 +216,7 @@ final class FilmModel {
         var list = old
         // Scenes may have been drawn on since, so their lengths are not part of what's undone.
         for i in list.indices {
-            if let d = store.sceneStore(list[i].id, in: film.id).document(list[i].id) { list[i].frames = d.frameCount }
+            if let d = store.sceneStore(list[i].id, in: film.id).document(list[i].id) { list[i].frames = d.filmFrames }
         }
         if !list.contains(where: { $0.id == current }), let other = list.first, !open(other.id) { return nil }
         return list
@@ -230,7 +230,7 @@ final class FilmModel {
         doc.transparentBackground = like.transparentBackground
         do {
             try store.sceneStore(doc.id, in: film.id).save(doc, changed: [:], codecTag: LZ4Codec().tag)
-            insert(SceneEntry(id: doc.id, name: film.nextName, frames: doc.frameCount), after: id)
+            insert(SceneEntry(id: doc.id, name: film.nextName, frames: doc.filmFrames), after: id)
             if opens { open(doc.id) }
         } catch { say(error.localizedDescription) }
     }

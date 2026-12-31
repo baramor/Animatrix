@@ -411,6 +411,31 @@ struct InBetween {
         }
     }
 
+    /// Where a spot on the first drawing, in full-size pixels, ends up on the second.
+    /// Spots just outside a thing go along with its nearest part.
+    func moved(_ p: P) -> P {
+        let k = Double(shrink), x = p.x / k, y = p.y / k, w = a.small.width, h = a.small.height
+        let i = Int(x.rounded(.down)), j = Int(y.rounded(.down))
+        let label = i >= 0 && j >= 0 && i < w && j < h ? Int(a.labels[j * w + i]) : -1
+        var best: (away: Double, m: Int, c: Int)?
+        for (m, mesh) in forward.enumerated() where mesh.label == label || !forward.contains(where: { $0.label == label }) {
+            for (c, q) in mesh.cells.enumerated() {
+                let u = mesh.points[q.0], v = mesh.points[q.2]
+                let away = hypot(max(u.x - x, 0, x - v.x), max(u.y - y, 0, y - v.y))
+                if away < best?.away ?? .infinity { best = (away, m, c) }
+            }
+        }
+        guard let best else { return p }
+        let mesh = forward[best.m], q = mesh.cells[best.c], u = mesh.points[q.0], v = mesh.points[q.2]
+        let s = (x - u.x) / (v.x - u.x), t = (y - u.y) / (v.y - u.y)
+        // Beyond the edge, a corner's own slant would run away, so carry straight on from the edge.
+        let cs = min(max(s, 0), 1), ct = min(max(t, 0), 1)
+        let g0 = mesh.goals[q.0], g1 = mesh.goals[q.1], g2 = mesh.goals[q.2], g3 = mesh.goals[q.3]
+        func mix(_ n: (P) -> Double) -> Double { (n(g0) * (1 - cs) + n(g1) * cs) * (1 - ct) + (n(g3) * (1 - cs) + n(g2) * cs) * ct }
+        let ex = (s - cs) * (v.x - u.x), ey = (t - ct) * (v.y - u.y), c = cos(mesh.fit.turn) * mesh.fit.scale, n = sin(mesh.fit.turn) * mesh.fit.scale
+        return ((mix { $0.x } + c * ex - n * ey) * k, (mix { $0.y } + n * ex + c * ey) * k)
+    }
+
     // MARK: Drawing
 
     /// The drawing at `t`, from 0 (the first) to 1 (the second).

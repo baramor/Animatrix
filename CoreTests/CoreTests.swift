@@ -1190,3 +1190,262 @@ final class CameraTests: XCTestCase {
         XCTAssertEqual(back.moreCameras?.count, 1)
     }
 }
+
+final class CarryTests: XCTestCase {
+    private let w = 640, h = 360
+    private typealias P = Carry.P
+    /// Paints wherever `f` gives a color, with soft edges.
+    private func paint(_ f: (Double, Double) -> (UInt8, UInt8, UInt8)?) -> Bitmap {
+        var b = Bitmap(width: w, height: h)
+        for y in 0..<h { for x in 0..<w {
+            var sum = (0, 0, 0, 0)
+            for j in 0..<2 { for i in 0..<2 { if let c = f(Double(x) + 0.25 + Double(i) / 2, Double(y) + 0.25 + Double(j) / 2) { sum.0 += Int(c.0); sum.1 += Int(c.1); sum.2 += Int(c.2); sum.3 += 255 } } }
+            let k = (y * w + x) * 4
+            b.px[k] = UInt8(sum.0 / 4); b.px[k + 1] = UInt8(sum.1 / 4); b.px[k + 2] = UInt8(sum.2 / 4); b.px[k + 3] = UInt8(sum.3 / 4)
+        } }
+        return b
+    }
+    /// Back from the page to a unit ball that was squashed by `sx`, `sy`, tilted, and turned inside its outline.
+    private func ball(_ x: Double, _ y: Double, _ r: Double = 40, sx: Double = 1, sy: Double = 1, tilt: Double = 0) -> (Double, Double) -> P {
+        { px, py in
+            let dx = px - x, dy = py - y, u = (cos(tilt) * dx + sin(tilt) * dy) / (r * sx), v = (-sin(tilt) * dx + cos(tilt) * dy) / (r * sy)
+            return (cos(tilt) * u - sin(tilt) * v, sin(tilt) * u + cos(tilt) * v)
+        }
+    }
+    private func body(_ f: @escaping (Double, Double) -> P, line: Bool = false) -> Bitmap {
+        paint { let p = f($0, $1), d = hypot(p.x, p.y); return d > 1 ? nil : (d > 0.88 ? (20, 20, 30) : (line ? nil : (230, 140, 60))) }
+    }
+    /// A stripe and a dot, so every angle looks different.
+    private func marks(_ f: @escaping (Double, Double) -> P, turn: Double = 0) -> Bitmap {
+        paint {
+            let p = f($0, $1)
+            let x: Double = cos(turn) * p.x + sin(turn) * p.y
+            let y: Double = -sin(turn) * p.x + cos(turn) * p.y
+            if abs(y) < 0.14, abs(x) < 0.7 { return (60, 90, 220) }
+            return hypot(x - 0.35, y - 0.45) < 0.14 ? (240, 250, 240) : nil
+        }
+    }
+    /// Shared paint as a share of all of it.
+    private func match(_ a: Bitmap, _ b: Bitmap) -> Double {
+        var both = 0.0, any = 0.0
+        for i in stride(from: 3, to: a.px.count, by: 4) { both += Double(min(a.px[i], b.px[i])); any += Double(max(a.px[i], b.px[i])) }
+        return any == 0 ? 1 : both / any
+    }
+    private func carry(_ details: Bitmap, _ bases: [Bitmap], turning: Carry.Turning = .automatic, spin: Double = 0, meeting: Bitmap? = nil) -> (made: [Int: Bitmap], lost: [Int]) {
+        var out: [Int: Bitmap] = [:]
+        let lost = Carry.run(Carry.Job(details: details, base: bases[0], times: bases.indices.map(Double.init), turning: turning, spin: spin, meeting: meeting), load: { bases[$0] }, made: { out[$0] = $1 })
+        return (out, lost)
+    }
+
+    func testDetailsFollowABouncingBall() {
+        let places = [ball(80, 80), ball(160, 170, sx: 0.9, sy: 1.15, tilt: 0.4), ball(240, 300, sx: 1.35, sy: 0.7), ball(330, 180, sx: 0.88, sy: 1.18, tilt: -0.5), ball(420, 90, 46), ball(560, 200, 24)]
+        let (made, lost) = carry(marks(places[0]), places.map { body($0) })
+        XCTAssertEqual(lost, [])
+        for i in 1..<places.count { XCTAssertGreaterThan(match(made[i]!, marks(places[i])), 0.86, "drawing \(i)") }
+        // An unfilled ball works as well as a painted one.
+        let lines = carry(marks(places[0]), places.map { body($0, line: true) }).made
+        for i in 1..<places.count { XCTAssertGreaterThan(match(lines[i]!, marks(places[i])), 0.84, "outline \(i)") }
+        XCTAssertTrue(Carry.isFilled(body(places[0]), near: nil)); XCTAssertFalse(Carry.isFilled(body(places[0], line: true), near: marks(places[0])))
+    }
+
+    func testStartingFromASquashedDrawing() {
+        let places = [ball(240, 300, sx: 1.35, sy: 0.7), ball(330, 180, sx: 0.88, sy: 1.18, tilt: -0.5), ball(420, 90)]
+        let (made, _) = carry(marks(places[0]), places.map { body($0) })
+        for i in 1...2 { XCTAssertGreaterThan(match(made[i]!, marks(places[i])), 0.85, "drawing \(i)") }
+    }
+
+    func testRollingSpinningAndMeeting() {
+        let places = (0..<6).map { ball(80 + Double($0) * 60, 200) }, bases = places.map { body($0) }, first = marks(places[0])
+        let rolled = carry(first, bases, turning: .roll).made
+        for i in 1..<6 { XCTAssertGreaterThan(match(rolled[i]!, marks(places[i], turn: Double(i) * 1.5)), 0.84, "rolled \(i)") }
+        let spun = carry(first, bases, turning: .spin, spin: -0.4).made
+        for i in 1..<6 { XCTAssertGreaterThan(match(spun[i]!, marks(places[i], turn: Double(i) * -0.4)), 0.84, "spun \(i)") }
+        // Hand-turned details on the last drawing set the turning of the ones between, and are left alone.
+        let met = carry(first, bases, meeting: marks(places[5], turn: 2)).made
+        XCTAssertNil(met[5])
+        for i in 1..<5 { XCTAssertGreaterThan(match(met[i]!, marks(places[i], turn: Double(i) * 0.4)), 0.8, "met \(i)") }
+        // Unrelated details at the end don't cause a random spin.
+        let other = carry(first, bases, meeting: paint { hypot($0 - 380, $1 - 178) < 7 ? (0, 200, 0) : nil }).made
+        XCTAssertGreaterThan(match(other[2]!, marks(places[2])), 0.84)
+        // Rolling while squashed keeps the marks inside the outline.
+        let flat = ball(140, 200, sx: 1.4, sy: 0.7), squashed = carry(first, [bases[0], body(flat)], turning: .roll).made[1]!
+        XCTAssertGreaterThan(match(squashed, marks(flat, turn: 1.5)), 0.8)
+    }
+
+    func testLongThingsTurn() {
+        // A bar with a mark near one end, turning a little more each time.
+        func bar(_ x: Double, _ y: Double, _ a: Double) -> (Double, Double) -> P {
+            { px, py in
+                let u: Double = cos(a) * (px - x) + sin(a) * (py - y)
+                let v: Double = -sin(a) * (px - x) + cos(a) * (py - y)
+                return (u, v)
+            }
+        }
+        func base(_ f: @escaping (Double, Double) -> P) -> Bitmap { paint { let p = f($0, $1); return abs(p.x) < 70 && abs(p.y) < 18 ? (90, 160, 90) : nil } }
+        func mark(_ f: @escaping (Double, Double) -> P) -> Bitmap { paint { let p = f($0, $1); return abs(p.x - 45) < 12 && abs(p.y) < 8 ? (20, 20, 20) : nil } }
+        let places = (0..<7).map { bar(150 + Double($0) * 40, 180, Double($0) * 0.35) }
+        let (made, lost) = carry(mark(places[0]), places.map(base))
+        XCTAssertEqual(lost, [])
+        for i in 1..<7 { XCTAssertGreaterThan(match(made[i]!, mark(places[i])), 0.75, "bar \(i)") }
+    }
+
+    func testMarkingsShowTurning() {
+        // A ball with a painted patch really turns, and the details turn with it.
+        let places = (0..<6).map { ball(100 + Double($0) * 50, 180, 50) }
+        func patched(_ i: Int) -> Bitmap { let f = places[i], a = Double(i) * 0.3; return paint {
+            let p = f($0, $1)
+            let x: Double = cos(a) * p.x + sin(a) * p.y
+            let y: Double = -sin(a) * p.x + cos(a) * p.y
+            if hypot(p.x, p.y) > 1 { return nil }
+            return hypot(x + 0.4, y + 0.3) < 0.35 ? (250, 250, 250) : (200, 60, 60)
+        } }
+        let made = carry(marks(places[0]), (0..<6).map(patched)).made
+        for i in 1..<6 { XCTAssertGreaterThan(match(made[i]!, marks(places[i], turn: Double(i) * 0.3)), 0.75, "patch \(i)") }
+    }
+
+    func testAnArmThatBends() {
+        // A body with an arm that swings; a band on the wrist goes along.
+        func figure(_ a: Double, band: Bool, badge: Bool = false) -> Bitmap {
+            let ex = 300 + 110 * cos(a), ey = 150 + 110 * sin(a)
+            return paint { x, y in
+                let along: Double = (x - 300) * (ex - 300) + (y - 150) * (ey - 150)
+                let t: Double = min(max(along / 12100, 0), 1)
+                let d: Double = hypot(x - 300 - (ex - 300) * t, y - 150 - (ey - 150) * t)
+                if badge { return abs(x - 262) < 16 && abs(y - 215) < 9 ? (250, 250, 250) : nil }
+                if band { return d < 11 && t > 0.72 && t < 0.86 ? (250, 200, 0) : nil }
+                return hypot((x - 270) / 1, (y - 200) / 1.8) < 45 || d < 13 ? (70, 110, 190) : nil
+            }
+        }
+        let angles = [0.0, -0.18, -0.36, -0.54, -0.72], made = carry(figure(0, band: true), angles.map { figure($0, band: false) }).made
+        for i in 1..<5 { XCTAssertGreaterThan(match(made[i]!, figure(angles[i], band: true)), 0.5, "arm \(i)") }
+        // What's on the chest stays on the chest.
+        let chest = figure(0, band: false, badge: true), still = carry(chest, angles.map { figure($0, band: false) }).made
+        for i in 1..<5 { XCTAssertGreaterThan(match(still[i]!, chest), 0.72, "chest \(i)") }
+    }
+
+    func testTheRightThingIsFollowed() {
+        // Another ball, a blank drawing, and nothing at all.
+        let a = [ball(80, 100), ball(150, 120), ball(220, 140), ball(290, 160)], other = ball(500, 260, 60)
+        func both(_ i: Int) -> Bitmap { let f = a[i]; return paint { let p = f($0, $1), q = other($0, $1); if hypot(p.x, p.y) < 1 { return (230, 140, 60) }; return hypot(q.x, q.y) < 1 ? (60, 60, 200) : nil } }
+        var bases = (0..<4).map(both)
+        bases[2] = Bitmap(width: w, height: h)
+        let (made, lost) = carry(marks(a[0]), bases)
+        XCTAssertEqual(lost, [2]); XCTAssertNil(made[2])
+        XCTAssertGreaterThan(match(made[3]!, marks(a[3])), 0.85)
+        XCTAssertEqual(carry(Bitmap(width: w, height: h), bases).lost, [1, 2, 3])
+    }
+
+    func testPlansAndPlacing() {
+        var base = AnimLayer(name: "Ball"), top = AnimLayer(name: "Details")
+        let d = (0..<6).map { _ in UUID() }
+        base.exposures = d.enumerated().map { Exposure(drawing: $1, start: $0 * 2, length: 2) }
+        let own = UUID(), mine = UUID()
+        top.exposures = [Exposure(drawing: own, start: 0, length: 12)]
+        let all = top.carryPlan(over: base, at: 1, forward: true, limit: nil) { _ in true }!
+        XCTAssertEqual(all.stops.map(\.start), [2, 4, 6, 8, 10]); XCTAssertNil(all.meeting)
+        XCTAssertEqual(top.carryPlan(over: base, at: 1, forward: true, limit: 2) { _ in true }!.stops.count, 2)
+        let new = all.stops.map { (drawing: UUID(), start: $0.start, end: $0.end, mark: 7) }
+        top.place(new, around: all.from, at: 1)
+        XCTAssertEqual(top.exposures.map(\.start), [0, 2, 4, 6, 8, 10]); XCTAssertEqual(top.exposures[0].length, 2); XCTAssertEqual(top.carried?.count, 5)
+        // Fix one by hand, then carry on from the start: it meets that one and leaves it.
+        top.exposures[3].drawing = mine
+        let isMine: (Exposure) -> Bool = { $0.drawing == mine || $0.drawing == own }
+        let part = top.carryPlan(over: base, at: 0, forward: true, limit: nil, isMine: isMine)!
+        XCTAssertEqual(part.meeting, mine); XCTAssertEqual(part.made.map(\.start), [2, 4]); XCTAssertEqual(part.stops.last?.start, 6)
+        // And on from the fixed one.
+        let on = top.carryPlan(over: base, at: 6, forward: true, limit: nil, isMine: isMine)!
+        XCTAssertEqual(on.stops.map(\.start), [8, 10])
+        let back = top.carryPlan(over: base, at: 6, forward: false, limit: nil, isMine: isMine)!
+        XCTAssertEqual(back.made.map(\.start), [4, 2]); XCTAssertEqual(back.meeting, own)
+        top.place(on.stops.map { (drawing: UUID(), start: $0.start, end: $0.end, mark: 1) }, around: on.from, at: 6)
+        XCTAssertEqual(top.exposures.map(\.start), [0, 2, 4, 6, 8, 10]); XCTAssertEqual(top.exposures[3].drawing, mine)
+        let map: TileMap = [TileKey(x: 0, y: 0): Data([1, 2, 3]), TileKey(x: 1, y: 0): Data([4])]
+        var other = map; other[TileKey(x: 1, y: 0)] = Data([5])
+        XCTAssertEqual(map.mark, map.mark); XCTAssertNotEqual(map.mark, other.mark)
+    }
+}
+
+final class ColorAndBackupTests: XCTestCase {
+    func testRecoloring() {
+        let red = RGBA(r: 0.8, g: 0.2, b: 0.1), blue = RGBA(r: 0.1, g: 0.3, b: 0.9), ink = RGBA(r: 0.05, g: 0.05, b: 0.1)
+        // A red disc with a soft outer edge and an ink ring blended into it.
+        func disc(_ c: RGBA) -> Bitmap {
+            var b = Bitmap(width: 300, height: 280)
+            for y in 0..<280 { for x in 0..<300 {
+                let d: Double = hypot(Double(x) - 150, Double(y) - 140), a: Double = min(max(100.5 - d, 0), 1)
+                let k: Double = min(max(d - 79.5, 0), 1) * min(max(92.5 - d, 0), 1)
+                func mix(_ p: Double, _ q: Double) -> Double { p * (1 - k) + q * k }
+                let parts: [Double] = [mix(c.r, ink.r), mix(c.g, ink.g), mix(c.b, ink.b), 1]
+                for (n, v) in parts.enumerated() { b.px[(y * 300 + x) * 4 + n] = UInt8((v * a * 255).rounded()) }
+            } }
+            return b
+        }
+        let codec = RawCodec(), before = disc(red).tiles(codec: codec)
+        let after = Bitmap(Recolor.apply(before, width: 300, height: 280, codec: codec, from: red, to: blue)!, width: 300, height: 280, codec: codec), want = disc(blue)
+        var worst = 0
+        for i in want.px.indices { worst = max(worst, abs(Int(after.px[i]) - Int(want.px[i]))) }
+        XCTAssertLessThanOrEqual(worst, 6, "edges and blends change too")
+        XCTAssertNil(Recolor.apply(before, width: 300, height: 280, codec: codec, from: blue, to: red))
+        var art = VectorArt()
+        art.shapes = [VShape(nodes: [VNode(x: 0, y: 0), VNode(x: 5, y: 5)], stroke: red), VShape(nodes: [VNode(x: 0, y: 0)], stroke: ink)]
+        let new = Recolor.apply(art, from: red, to: blue)
+        XCTAssertEqual(new?.shapes[0].stroke, blue); XCTAssertEqual(new?.shapes[1].stroke, ink); XCTAssertNil(Recolor.apply(art, from: blue, to: red))
+        var doc = AnimDocument.new(name: "C", width: 10, height: 10, fps: 12)
+        let old = doc.layers[0].exposures[0].drawing, fresh = UUID()
+        doc.palette = [LinkedColor(name: "Skin", color: red)]
+        doc.replaceDrawings([old: fresh])
+        XCTAssertEqual(doc.drawingIDs, [fresh])
+        XCTAssertEqual(try JSONDecoder().decode(AnimDocument.self, from: JSONEncoder().encode(doc)).palette, doc.palette)
+    }
+
+    func testGuidesStayOutOfTheFilm() {
+        var doc = AnimDocument.new(name: "G", width: 10, height: 10, fps: 12)
+        var video = AnimLayer(name: "Clip")
+        video.kind = .video
+        video.isGuide = true
+        video.exposures = [Exposure(drawing: UUID(), start: 0, length: 90)]
+        doc.layers.insert(video, at: 0)
+        XCTAssertEqual(doc.frameCount, 90); XCTAssertEqual(doc.filmFrames, 2); XCTAssertEqual(doc.withoutGuides.layers.count, 1)
+        XCTAssertEqual(doc.coloredDrawings.count, 1)
+    }
+
+    func testBackupAndRestore() throws {
+        let fm = FileManager.default, base = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: base) }
+        let store = ProjectStore(root: base.appendingPathComponent("a")), other = ProjectStore(root: base.appendingPathComponent("b"))
+        let shelf = ProjectStore(root: base.appendingPathComponent("shelf")), shelf2 = ProjectStore(root: base.appendingPathComponent("shelf2"))
+        let doc = AnimDocument.new(name: "Ball", width: 300, height: 200, fps: 12), id = doc.layers[0].exposures[0].drawing
+        let paint = Data((0..<256 * 200 * 4).map { UInt8($0 % 251) })
+        try store.save(doc, changed: [id: [TileKey(x: 0, y: 0): paint]], codecTag: 0)
+        try store.saveFilm(Film(doc))
+        try shelf.save(AnimDocument.new(name: "Prop", width: 10, height: 10, fps: 12), changed: [:], codecTag: 0)
+        let file = base.appendingPathComponent("x.animatrixbackup")
+        var last = 0.0
+        try store.backUp([doc.id], library: shelf, to: file, progress: { last = $0 })
+        XCTAssertEqual(last, 1)
+        let first = try other.restore(file, library: shelf2)
+        XCTAssertEqual(first, ProjectStore.Restored(films: ["Ball"], assets: 1))
+        XCTAssertEqual(try other.load(doc.id, codecTag: 0).tiles[id]?[TileKey(x: 0, y: 0)], paint)
+        // Again, beside the one that's there.
+        XCTAssertEqual(try other.restore(file, library: shelf2), ProjectStore.Restored(films: ["Ball (from backup)"], assets: 0))
+        XCTAssertEqual(Set(other.films().map(\.name)), ["Ball", "Ball (from backup)"])
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: other.root.path).filter { $0.hasPrefix("Restoring") }, [])
+        // Cut short, changed, and something else entirely.
+        let whole = try Data(contentsOf: file)
+        for bad in [whole.prefix(whole.count / 2), whole.dropLast(5), Data("hello there, not a backup".utf8)] {
+            try Data(bad).write(to: file)
+            XCTAssertThrowsError(try other.restore(file))
+        }
+        var flipped = whole
+        flipped[whole.count - 3000] ^= 1
+        try flipped.write(to: file)
+        XCTAssertThrowsError(try other.restore(file))
+        XCTAssertEqual(other.films().count, 2)
+        // A path that tries to leave its folder.
+        func le(_ n: Int, _ c: Int) -> Data { Data((0..<c).map { UInt8(n >> (8 * $0) & 255) }) }
+        let name = Data("films/../../evil".utf8)
+        try (Data("ANIMATRIX BACKUP 1\n".utf8) + Data([1]) + le(name.count, 4) + name + le(1, 8) + Data([65]) + le(66 << 16 | 66, 4) + Data([0]) + le(1, 4)).write(to: file)
+        XCTAssertThrowsError(try other.restore(file))
+        XCTAssertFalse(fm.fileExists(atPath: base.appendingPathComponent("evil").path))
+    }
+}
