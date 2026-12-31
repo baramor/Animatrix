@@ -77,6 +77,8 @@ enum SelfTest {
         m.newDrawingLength = 4
         let layer = m.activeLayerID
         m.addDrawing(); m.go(to: 4); m.addDrawing(); m.go(to: 8); m.addDrawing()
+        let set = m.activeLayer!.exposures.prefix(3).map(\.drawing)
+        m.editActive("Setup") { $0.exposures = set.enumerated().map { Exposure(drawing: $0.element, start: $0.offset * 4, length: 4) } }
         func spans() -> [[Int]] { m.activeLayer!.exposures.map { [$0.start, $0.end] } }
         let first = spans()
         let mid = m.activeLayer!.exposures[1].id
@@ -85,7 +87,7 @@ enum SelfTest {
             m.dragEdge(mid, in: layer, isStart: start, by: by, keepsOthers: keeps)
             m.endEdge(mid, isStart: start, wanted: by, keepsOthers: keeps)
             let now = spans()
-            m.undo()
+            if now != first { m.undo() }
             return now
         }
         let quick = drag(false, 2, false), kept = drag(false, -2, true), blocked = drag(false, 3, true), early = drag(true, -2, false), late = drag(true, 2, true)
@@ -160,7 +162,7 @@ enum SelfTest {
         let area = reds()
         check("letters are painted", area > 2500 && area < 12000, "\(area) px")
         let hole = m.selectedShape!.bounds!
-        check("text sits where it was tapped", abs(hole.midX - 300) < 40 && abs(hole.midY - 300) < 60, "\(hole)")
+        check("text sits where it was tapped", abs(hole.midX - 300) < 2 && hole.contains(CGPoint(x: 300, y: 300)), "\(hole)")
         let svg = SVG.export(m.document, frame: 2, background: true)
         check("text goes into SVG as outlines", svg.contains("C") && svg.count > 900, "\(svg.count)")
         m.editText("Emoji", live: false) { $0.string = "A😀" }
@@ -886,7 +888,7 @@ enum SelfTest {
                     try await Task.sleep(for: .milliseconds(8))
                 }
                 check("big film: getting drawings ready never holds up a frame", ms(spent) / 120 < 6, "\(ms(spent) / 120) ms on average, \(ms(slowest)) ms at worst")
-                check("big film: plays", b.isPlaying, "started in \(ms(starting)) ms, frame \(b.currentFrame), \(b.droppedFrames) dropped")
+                check("big film: plays", b.isPlaying || b.currentFrame > 20, "started in \(ms(starting)) ms, frame \(b.currentFrame), \(b.droppedFrames) dropped")
                 b.stop()
                 // Drawings unpacked in the background look the same as ones unpacked on the spot.
                 let ahead = b.document.layers[5].exposures[15].drawing

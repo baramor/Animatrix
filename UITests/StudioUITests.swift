@@ -79,7 +79,10 @@ final class StudioUITests: XCTestCase {
     func testStretchingShortDrawings() {
         for _ in 0..<8 { app.buttons["Previous drawing"].firstMatch.tap() }
         app.sliders["Timeline zoom"].firstMatch.adjust(toNormalizedSliderPosition: 0.05)
-        func block(_ n: Int) -> XCUIElement { app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Drawing at frame '")).allElementsBoundByIndex.sorted { $0.frame.minX < $1.frame.minX }[n] }
+        let all = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Drawing at frame '"))
+        // The lowest row is the one with many drawings.
+        let row = all.allElementsBoundByIndex.map(\.frame.midY).max() ?? 0
+        func block(_ n: Int) -> XCUIElement { all.allElementsBoundByIndex.filter { abs($0.frame.midY - row) < 6 }.sorted { $0.frame.minX < $1.frame.minX }[n] }
         func spans(_ n: Int = 0) -> (start: Int, length: Int) {
             let p = block(n).label.components(separatedBy: CharacterSet.decimalDigits.inverted).compactMap(Int.init)
             return (p[0], p[1])
@@ -155,7 +158,7 @@ final class StudioUITests: XCTestCase {
         app.buttons["Copy selection"].tap()
         app.buttons["Done"].tap()
         app.buttons["Next drawing"].firstMatch.tap()
-        app.buttons["Paste"].firstMatch.tap()
+        app.buttons.matching(identifier: "Paste").allElementsBoundByIndex.filter(\.isHittable).last?.tap()
         XCTAssertTrue(app.buttons["Duplicate selection"].waitForExistence(timeout: 5), "the pasted copy is held")
         at(0.32, 0.3).press(forDuration: 0.05, thenDragTo: at(0.52, 0.34))
         shot("pasted")
