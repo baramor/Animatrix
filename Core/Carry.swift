@@ -226,6 +226,73 @@ struct Carry {
         return cost(best) < 1.9 || look.things.count == 1 ? best : nil
     }
 
+    /// The part of a thing right around the details, moved without bending.
+    private struct Nearby {
+        struct Move { var x = 0.0, y = 0.0, turn = 0.0, scale = 1.0 }
+        let center: P
+        private var spots: [(at: P, look: SIMD4<Float>, weight: Double)] = []
+        private var weight = 0.0
+        private let reach: Double
+
+        init(_ look: Look, _ t: Thing, _ details: Bitmap) {
+            var sum = 0.0, c: P = (0, 0), out = 0.0
+            for y in stride(from: 0, to: details.height, by: 2) { for x in stride(from: 0, to: details.width, by: 2) {
+                let v = Double(details.px[(y * details.width + x) * 4 + 3])
+                if v > 0 { sum += v; c.x += Double(x) * v; c.y += Double(y) * v; out += Double(x * x + y * y) * v }
+            } }
+            center = sum > 0 ? (c.x / sum, c.y / sum) : t.center
+            let size = sum > 0 ? max(0, out / sum - center.x * center.x - center.y * center.y).squareRoot() : 0
+            reach = max(size * 1.4, t.radius * 0.36, Double(look.k) * 5)
+            let step = max(Double(look.k) * 0.8, reach * 4.4 / 34)
+            for y in stride(from: center.y - reach * 2.2, through: center.y + reach * 2.2, by: step) { for x in stride(from: center.x - reach * 2.2, through: center.x + reach * 2.2, by: step) {
+                let g = exp(-((x - center.x) * (x - center.x) + (y - center.y) * (y - center.y)) / (2 * reach * reach)), s = look.sample((x, y), t.label)
+                spots.append(((x, y), s, g))
+                weight += g * max(0.35, Double(s.w))
+            } }
+        }
+
+        func place(_ m: Move, _ p: P) -> P {
+            let c = cos(m.turn) * m.scale, s = sin(m.turn) * m.scale, x = p.x - center.x, y = p.y - center.y
+            return (center.x + m.x + c * x - s * y, center.y + m.y + s * x + c * y)
+        }
+
+        func gap(_ m: Move, _ look: Look, _ label: Int32) -> Double {
+            var sum = 0.0
+            for s in spots {
+                let d = look.sample(place(m, s.at), label) - s.look
+                sum += s.weight * Double(abs(d.w) + (abs(d.x) + abs(d.y) + abs(d.z)) / 3)
+            }
+            return sum / max(weight, 1e-6)
+        }
+
+        /// The best nearby fit, starting from each guess in turn.
+        func settle(_ guesses: [Move], _ look: Look, _ label: Int32) -> (move: Move, gap: Double) {
+            var best = (move: guesses[0], cost: Double.infinity)
+            for guess in guesses {
+                func cost(_ m: Move) -> Double {
+                    // In flat color every spot matches, so stay near the guess.
+                    gap(m, look, label) + 0.02 * hypot(m.x - guess.x, m.y - guess.y) / reach + 0.03 * abs(m.turn - guess.turn) + 0.1 * abs(log(m.scale / guess.scale))
+                }
+                var at = guess, now = cost(guess), hop = reach * 0.5, turn = 0.3, size = 0.06
+                for _ in 0..<7 {
+                    for _ in 0..<3 {
+                        var moved = false
+                        for (x, y, t, k) in [(hop, 0.0, 0.0, 0.0), (-hop, 0, 0, 0), (0, hop, 0, 0), (0, -hop, 0, 0), (0, 0, turn, 0), (0, 0, -turn, 0), (0, 0, 0, size), (0, 0, 0, -size)] {
+                            var m = at
+                            m.x += x; m.y += y; m.turn += t; m.scale *= 1 + k
+                            let c = cost(m)
+                            if c < now - 1e-5 { now = c; at = m; moved = true }
+                        }
+                        if !moved { break }
+                    }
+                    hop /= 2; turn /= 2; size /= 2
+                }
+                if now < best.cost { best = (at, now) }
+            }
+            return (best.move, gap(best.move, look, label))
+        }
+    }
+
     // MARK: Carrying
 
     /// Makes the details for each drawing in turn. Returns which drawings had nothing to put them on.
@@ -263,7 +330,9 @@ struct Carry {
         // Then work out where a sheet laid over it ends up each time.
         let spots = Spots(home, own)
         var sheet = Sheet(over: own, details: job.details, k: home.k)
-        var turn = 0.0, before = job.base, places: [(points: [P], place: Placing)?] = [nil], lost: [Int] = []
+        let nearby = Nearby(home, own, job.details)
+        var near = Nearby.Move()
+        var turn = 0.0, before = job.base, was = own, places: [(points: [P], place: Placing)?] = [nil], lost: [Int] = []
         for i in all {
             if isCancelled() { return [] }
             guard let t = path[i] else { places.append(nil); lost.append(i); continue }
@@ -272,15 +341,38 @@ struct Carry {
             if job.turning == .automatic { place.turn = Self.turn(spots, place, look, last: turn, isRound: isRound) }
             turn = place.turn
             // A hand-drawn ball is never quite the same twice. Anything else that differs has probably moved a part.
-            let slack = isRound ? 0.17 : 0.025 + 0.5 * Double(look.k) / max(1, t.radius)
+            let slack = isRound ? 0.17 : 0.015 + 0.35 * Double(look.k) / max(1, t.radius)
             if spots.gap(place, look).shape < slack {
                 sheet.now = sheet.home.map { place($0) }
-            } else if let bend = InBetween(from: before, to: drawing, isCancelled: isCancelled), bend.pairCount > 0 {
-                // It changed shape in a way no stretch explains, so bend from the drawing before.
-                sheet.now = sheet.now.map { bend.moved($0) }
-            } else { sheet.now = sheet.home.map { place($0) } }
+                let c = place(nearby.center)
+                near = Nearby.Move(x: c.x - nearby.center.x, y: c.y - nearby.center.y, turn: turn, scale: (t.area / own.area).squareRoot())
+            } else {
+                // It changed shape in a way no stretch explains. Look for the part the details are on.
+                var along = near
+                along.x += t.center.x - was.center.x; along.y += t.center.y - was.center.y
+                var guesses = [near, along]
+                let bend = InBetween(from: before, to: drawing, isCancelled: isCancelled).flatMap { $0.pairCount > 0 ? $0 : nil }
+                if let bend {
+                    // Where a drawing-to-drawing match puts it, and how that turns it.
+                    let r = max(6, own.radius * 0.12), c = nearby.place(near, nearby.center)
+                    let a = bend.moved((c.x - r, c.y)), b = bend.moved((c.x + r, c.y)), m = bend.moved(c)
+                    var g = near
+                    g.x = m.x - nearby.center.x; g.y = m.y - nearby.center.y
+                    g.turn += atan2(b.y - a.y, b.x - a.x)
+                    guesses.append(g)
+                }
+                let found = nearby.settle(guesses, look, t.label)
+                near = found.move
+                if found.gap < 0.2 || bend == nil {
+                    sheet.now = sheet.home.map { nearby.place(near, $0) }
+                } else {
+                    // The details cover parts that moved differently, so bend them.
+                    sheet.now = sheet.now.map { bend!.moved($0) }
+                }
+            }
             places.append((sheet.now, place))
             before = drawing
+            was = t
         }
 
         // Details waiting at the far end say how much it should have turned by then.

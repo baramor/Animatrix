@@ -1317,7 +1317,7 @@ final class CarryTests: XCTestCase {
             }
         }
         let angles = [0.0, -0.18, -0.36, -0.54, -0.72], made = carry(figure(0, band: true), angles.map { figure($0, band: false) }).made
-        for i in 1..<5 { XCTAssertGreaterThan(match(made[i]!, figure(angles[i], band: true)), 0.5, "arm \(i)") }
+        for i in 1..<5 { XCTAssertGreaterThan(match(made[i]!, figure(angles[i], band: true)), 0.7, "arm \(i)") }
         // What's on the chest stays on the chest.
         let chest = figure(0, band: false, badge: true), still = carry(chest, angles.map { figure($0, band: false) }).made
         for i in 1..<5 { XCTAssertGreaterThan(match(still[i]!, chest), 0.72, "chest \(i)") }
