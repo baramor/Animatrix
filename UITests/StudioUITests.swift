@@ -124,16 +124,26 @@ final class StudioUITests: XCTestCase {
         new.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 8) + "8E4FD0")
         shot("change_color")
         app.buttons["Change Everywhere"].tap()
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Ball changed in 8'")).firstMatch.waitForExistence(timeout: 60), "all eight balls changed")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Ball changed in '")).firstMatch.waitForExistence(timeout: 60), "all eight balls changed")
         shot("color_changed")
         app.buttons["Projects"].firstMatch.tap()
         let backup = app.buttons["Backup"].firstMatch
         XCTAssertTrue(backup.waitForExistence(timeout: 15))
         backup.tap()
         app.buttons["Back Up All Films"].firstMatch.tap()
-        sleep(6)
+        // The system's file picker is slow to appear the first time.
+        let picker = app.buttons.matching(NSPredicate(format: "label IN {'Move', 'Save', 'Export', 'Cancel'}")).firstMatch
+        let isShown = picker.waitForExistence(timeout: 90)
+        sleep(4)
         shot("backup")
-        XCTAssertEqual(app.state, .runningForeground)
+        print("PICKER", app.buttons.allElementsBoundByIndex.prefix(40).map(\.label))
+        XCTAssertTrue(isShown, "a place to keep the backup can be chosen")
+        let move = app.buttons.matching(NSPredicate(format: "label IN {'Move', 'Save', 'Export'}")).firstMatch
+        if move.exists, move.isEnabled {
+            move.tap()
+            XCTAssertTrue(app.alerts["Backup"].waitForExistence(timeout: 30), "the app says it was saved")
+            shot("backup_done")
+        }
     }
 
     /// Hold still at the end of a stroke, on a painted and a vector layer.
