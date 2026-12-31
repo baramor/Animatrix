@@ -107,6 +107,7 @@ final class StudioUITests: XCTestCase {
         app.buttons["Play"].tap()
         sleep(1)
         app.buttons["Stop"].tap()
+        XCTAssertTrue(app.buttons["Play"].waitForExistence(timeout: 10), "stop really stops")
         shot("two_cameras_through")
         XCTAssertEqual(app.state, .runningForeground)
     }
