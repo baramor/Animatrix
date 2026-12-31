@@ -65,7 +65,7 @@ extension StudioModel {
                 doc.replaceDrawings(ids)
                 doc.palette = list
             }
-            refreshThumbnails(Set(ids.values).union(drawings.filter { document.vectors[$0] != nil }))
+            refreshThumbnails(Set(ids.values).union(drawings.filter { self.document.vectors[$0] != nil }))
             if color.hex == old.hex { color = to }
             others?.finished()
             let n = ids.count + arts + far
