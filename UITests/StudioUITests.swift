@@ -20,6 +20,16 @@ final class StudioUITests: XCTestCase {
 
     private func at(_ x: Double, _ y: Double) -> XCUICoordinate { app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)) }
 
+    /// Simulated menus sometimes ignore the first tap, so try again if the choice doesn't appear.
+    private func openMenu(_ menu: String, _ choice: String) {
+        let item = app.buttons[choice].firstMatch
+        for _ in 0..<4 {
+            app.buttons[menu].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            if item.waitForExistence(timeout: 4) { break }
+        }
+        item.tap()
+    }
+
     func testAnimateALayerAndCamera() {
         shot("landscape")
         app.buttons["Layers"].firstMatch.tap()
@@ -230,7 +240,7 @@ final class StudioUITests: XCTestCase {
     }
 
     func testMaskAndTools() {
-        app.buttons["Add Mask"].firstMatch.tap()
+        app.buttons["Add Mask"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(app.buttons["Leave mask"].waitForExistence(timeout: 5), "strokes now go to the mask")
         app.buttons["Brushes"].firstMatch.tap()
         app.buttons["Technical Pen"].firstMatch.tap()
@@ -317,10 +327,8 @@ final class StudioUITests: XCTestCase {
     func testEffects() {
         app.buttons["Close Layers"].tap()
         app.buttons["Effects"].firstMatch.tap()
-        app.buttons["Add Effect"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        app.buttons["Drop Shadow"].tap()
-        app.buttons["Add Effect"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        app.buttons["Glow"].tap()
+        openMenu("Add Effect", "Drop Shadow")
+        openMenu("Add Effect", "Glow")
         XCTAssertTrue(app.sliders["Strength"].firstMatch.waitForExistence(timeout: 5), "a new effect opens its settings")
         app.sliders["Strength"].firstMatch.adjust(toNormalizedSliderPosition: 0.8)
         shot("effect_layer")
@@ -333,8 +341,7 @@ final class StudioUITests: XCTestCase {
         app.buttons["Old Film"].tap()
         XCTAssertTrue(app.buttons["Film Grain"].waitForExistence(timeout: 5), "a look adds its effects")
         shot("effect_picture")
-        app.buttons["Add Effect"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        app.buttons["Curves"].tap()
+        openMenu("Add Effect", "Curves")
         sleep(1)
         XCTAssertTrue(app.buttons["Blue"].firstMatch.isHittable, "a new effect scrolls into view")
         shot("effect_curves")
