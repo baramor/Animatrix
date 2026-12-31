@@ -204,7 +204,7 @@ private struct ChangeColorView: View {
                         .accessibilityLabel("Before and after")
                     ColorPicker("New color", selection: Binding { Color(color) } set: { color = RGBA($0); hex = color.hex }, supportsOpacity: false)
                     LabeledContent("Hex") {
-                        TextField("Hex", text: $hex).font(.system(.body, design: .monospaced)).multilineTextAlignment(.trailing).textInputAutocapitalization(.characters).autocorrectionDisabled()
+                        TextField("Hex", text: $hex).font(.system(.body, design: .monospaced)).multilineTextAlignment(.trailing).textInputAutocapitalization(.characters).autocorrectionDisabled().accessibilityIdentifier("newHex")
                             .onChange(of: hex) { if let c = RGBA(hex: hex) { color = c } }
                     }
                 } footer: {

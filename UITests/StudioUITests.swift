@@ -117,10 +117,11 @@ final class StudioUITests: XCTestCase {
         XCTAssertTrue(change.waitForExistence(timeout: 5))
         shot("film_colors")
         change.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        let new = app.textFields["Hex"].firstMatch
+        let new = app.textFields["newHex"].firstMatch
         XCTAssertTrue(app.buttons["Change Everywhere"].waitForExistence(timeout: 5))
-        new.tap(withNumberOfTaps: 3, numberOfTouches: 1)
-        new.typeText("8E4FD0")
+        sleep(1)
+        new.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        new.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 8) + "8E4FD0")
         shot("change_color")
         app.buttons["Change Everywhere"].tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Ball changed in 8'")).firstMatch.waitForExistence(timeout: 60), "all eight balls changed")

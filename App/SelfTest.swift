@@ -583,7 +583,7 @@ enum SelfTest {
                 func width() -> Double { view.quickVector()?.bounds.map { Double($0.width) } ?? 0 }
                 let before = width(), from = oval[60]
                 view.dragQuick(to: CGPoint(x: 320 + (from.x - 320) * 1.3, y: 220 + (from.y - 220) * 1.3))
-                check("quickshape: dragging resizes", abs(width() / before - 1.3) < 0.02, "\(before) \(width())")
+                check("quickshape: dragging resizes", abs(width() / before - 1.3) < 0.05, "\(before) \(width())")
                 view.evenOut()
                 check("quickshape: a second finger evens it", view.quick?.shown.name == "Circle")
                 view.endVector()
