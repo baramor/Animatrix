@@ -267,6 +267,11 @@ struct BrushPanel: View {
 
 struct LayersPanel: View {
     let model: StudioModel
+    @State private var showsLibrary = false
+    @State private var showsTrace = false
+    @State private var isPickingPhoto = false
+    @State private var isPickingFile = false
+    @State private var photo: PhotosPickerItem?
     @State private var renaming: UUID?
     @State private var name = ""
 
@@ -277,6 +282,10 @@ struct LayersPanel: View {
                 Menu {
                     Button("Painted Layer", systemImage: "paintbrush.pointed") { model.addLayer() }
                     Button("Vector Layer", systemImage: "square.on.circle") { model.addLayer(vector: true) }
+                    Divider()
+                    Button("Photo", systemImage: "photo") { isPickingPhoto = true }
+                    Button("Picture File", systemImage: "folder") { isPickingFile = true }
+                    Button("From Library", systemImage: "books.vertical") { showsLibrary = true }
                 } label: {
                     Image(systemName: "plus").font(.system(size: 17, weight: .medium)).foregroundStyle(Theme.text).frame(width: 40, height: 40).contentShape(Rectangle())
                 }
@@ -291,6 +300,25 @@ struct LayersPanel: View {
                     .disabled(model.document.layers.count < 2)
             }
             if let layer = model.activeLayer { details(layer) }
+        }
+        .sheet(isPresented: $showsLibrary) { LibraryView(model: model).tint(Theme.accent) }
+        .sheet(isPresented: $showsTrace) { TraceView(model: model).tint(Theme.accent) }
+        .photosPicker(isPresented: $isPickingPhoto, selection: $photo, matching: .images)
+        .onChange(of: photo) { _, item in
+            guard let item else { return }
+            Task {
+                model.addPicture(data: try? await item.loadTransferable(type: Data.self), name: "Photo")
+                photo = nil
+            }
+        }
+        .fileImporter(isPresented: $isPickingFile, allowedContentTypes: [.image]) { result in
+            switch result {
+            case .success(let url):
+                let scoped = url.startAccessingSecurityScopedResource()
+                model.addPicture(data: try? Data(contentsOf: url), name: url.deletingPathExtension().lastPathComponent)
+                if scoped { url.stopAccessingSecurityScopedResource() }
+            case .failure(let error): model.show(error.localizedDescription)
+            }
         }
         .alert("Rename Layer", isPresented: Binding { renaming != nil } set: { if !$0 { renaming = nil } }) {
             TextField("Name", text: $name)
@@ -354,7 +382,10 @@ struct LayersPanel: View {
                 .disabled(model.activeLayerIndex == 0)
             if !layer.isVector { Toggle("Paint only on existing paint", isOn: Binding { layer.alphaLock } set: { v in model.editLayer(layer.id, "Alpha Lock") { $0.alphaLock = v } }) }
             maskControls(layer)
-            Button("Rename") { name = layer.name; renaming = layer.id }
+            Theme.line.frame(height: 1)
+            if !layer.isVector { Button("Trace to Shapes", systemImage: "scribble.variable") { showsTrace = true } }
+            Button("Library", systemImage: "books.vertical") { showsLibrary = true }
+            Button("Rename", systemImage: "pencil") { name = layer.name; renaming = layer.id }
         }
         .font(.footnote)
     }

@@ -149,6 +149,36 @@ final class StudioUITests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
+    func testInBetweensTraceAndLibrary() {
+        app.buttons["Drawing options"].firstMatch.tap()
+        app.buttons["Make In-Betweens"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Make"].firstMatch.waitForExistence(timeout: 5))
+        shot("inbetween_sheet")
+        app.buttons["Make"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Added '")).firstMatch.waitForExistence(timeout: 90), "in-betweens are added")
+        app.buttons["Forward one frame"].firstMatch.tap()
+        app.buttons["Forward one frame"].firstMatch.tap()
+        shot("inbetween_done")
+        app.buttons["Trace to Shapes"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'shape'")).firstMatch.waitForExistence(timeout: 30))
+        sleep(2)
+        shot("trace_sheet")
+        if app.buttons["This Drawing"].exists { app.buttons["This Drawing"].firstMatch.tap() }
+        app.buttons["Trace"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Layer 1 traced"].firstMatch.waitForExistence(timeout: 60), "the traced layer appears")
+        shot("traced")
+        app.buttons["Library"].firstMatch.tap()
+        app.buttons["Save"].firstMatch.tap()
+        app.buttons["Whole Layer"].firstMatch.tap()
+        app.alerts.buttons["Save"].tap()
+        let saved = app.buttons["Add Layer 1 traced"].firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 10), "it is in the library")
+        shot("library")
+        saved.tap()
+        XCTAssertTrue(app.buttons["Undo"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
     func testMaskAndTools() {
         app.buttons["Add Mask"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Leave mask"].waitForExistence(timeout: 5), "strokes now go to the mask")

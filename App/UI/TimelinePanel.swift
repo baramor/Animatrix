@@ -4,6 +4,7 @@ struct TimelinePanel: View {
     @Bindable var model: StudioModel
     @Bindable var workspace: Workspace
     @State private var dragStart: Double?
+    @State private var showsInBetweens = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -78,6 +79,7 @@ struct TimelinePanel: View {
         Menu {
             Button("Copy Drawing", systemImage: "doc.on.doc") { model.copyDrawing() }.disabled(model.activeExposure == nil)
             Button("Paste as New Drawing", systemImage: "doc.on.clipboard") { model.pasteDrawing() }.disabled(!model.hasCopiedDrawing)
+            Button("Make In-Betweens", systemImage: "wand.and.stars") { showsInBetweens = true }
             Button("Split Hold at Playhead", systemImage: "scissors") { model.splitHold() }
             Button("Delete and Leave Gap", systemImage: "rectangle.dashed") { model.deleteDrawing(leavingGap: true) }.disabled(model.activeExposure == nil)
             Menu("Retime Layer") {
@@ -92,6 +94,7 @@ struct TimelinePanel: View {
             .pickerStyle(.menu)
         } label: { menuIcon("ellipsis") }
         .accessibilityLabel("Drawing options")
+        .sheet(isPresented: $showsInBetweens) { InBetweenView(model: model) }
     }
 
     private func menuIcon(_ symbol: String) -> some View {

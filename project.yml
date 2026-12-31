@@ -14,8 +14,8 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: Animatrix
-        CFBundleShortVersionString: "0.8"
-        CFBundleVersion: "8"
+        CFBundleShortVersionString: "0.9"
+        CFBundleVersion: "9"
         UILaunchScreen: {}
         UIFileSharingEnabled: true
         NSMicrophoneUsageDescription: Animatrix records your voice so you can animate to it.

@@ -200,6 +200,12 @@ final class StudioModel {
     var copiedEffects: [Effect] = []
     var savedEffects: [SavedEffects] { didSet { Settings.save(savedEffects, "savedEffects") } }
 
+    // MARK: Background work
+
+    /// Set while in-betweens or tracing are being made.
+    var busy: Busy?
+    @ObservationIgnored var workTask: Task<Void, Never>?
+
     // MARK: Mask and guide state
 
     /// Painting goes to the active layer's mask instead of its artwork.

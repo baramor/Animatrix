@@ -79,6 +79,7 @@ struct StudioView: View {
             if !workspace.isFullScreen { TimelinePanel(model: model, workspace: workspace) }
         }
         .background(Theme.backdrop)
+        .overlay { BusyCover(model: model).animation(.easeOut(duration: 0.15), value: model.busy != nil) }
         .foregroundStyle(Theme.text)
         .tint(Theme.accent)
         .ignoresSafeArea(.keyboard)

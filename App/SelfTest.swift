@@ -462,6 +462,84 @@ enum SelfTest {
                 _ = f.close()
             }
 
+            // In-betweens, tracing, pictures and the library.
+            do {
+                var page = AnimDocument.new(name: "Make", width: 600, height: 400, fps: 12)
+                page.layers[0].exposures = [Exposure(drawing: UUID(), start: 0, length: 8), Exposure(drawing: UUID(), start: 8, length: 2)]
+                try store.save(page, changed: [:], codecTag: 1)
+                let t = try StudioModel(loaded: store.load(page.id, codecTag: 1), store: store), r = t.renderer
+                func dab(_ x: Double, _ y: Double, _ size: Double, _ color: RGBA) {
+                    r.beginStroke()
+                    r.add([Stamp(x: x, y: y, size: size, angle: 0, flow: 1)], brush: Brush.presets[2])
+                    t.paint("Dab") { r.commitStroke(to: $0, paint: Paint(color: color, opacity: 1, mode: .paint)) }
+                }
+                func look(_ frame: Int) -> (Int, Int) -> [Int] {
+                    let all = r.pixels(t.document, frame: frame)
+                    return { x, y in (0..<4).map { Int(all[(y * 600 + x) * 4 + $0]) } }
+                }
+                func finish() async { for _ in 0..<1200 where t.busy != nil { try? await Task.sleep(for: .milliseconds(50)) } }
+                let red = RGBA(r: 1, g: 0, b: 0), white = [255, 255, 255, 255], full = [255, 0, 0, 255]
+                check("in-between refuses empty drawings", t.inBetweenProblem != nil)
+                dab(100, 100, 80, red)
+                t.go(to: 8)
+                dab(500, 300, 80, red)
+                t.go(to: 0)
+                check("in-between is ready", t.inBetweenProblem == nil, t.inBetweenProblem ?? "")
+                t.makeInBetweens(3, ease: .linear, inHold: true)
+                check("in-between shows progress", t.busy != nil)
+                await finish()
+                let starts = t.document.layers[0].exposures.map(\.start), middle = look(4), quarter = look(2)
+                check("in-betweens land in the hold", starts == [0, 2, 4, 6, 8], "\(starts)")
+                check("in-betweens travel", middle(300, 200) == full && middle(100, 100) == white && middle(500, 300) == white && quarter(200, 150) == full, "\(middle(300, 200)) \(quarter(200, 150))")
+                t.undo()
+                check("in-betweens undo", t.document.layers[0].exposures.count == 2)
+                t.makeInBetweens(12, ease: .linear, inHold: false)
+                t.cancelWork()
+                try? await Task.sleep(for: .milliseconds(400))
+                check("in-betweens cancel", t.busy == nil && t.document.layers[0].exposures.count == 2)
+
+                // Trace a red disc with a blue one inside, both drawings.
+                dab(100, 100, 40, RGBA(r: 0, g: 0, b: 1))
+                let before = r.pixels(t.document, frame: 0)
+                t.trace(.init(colors: 6, detail: 0.6), wholeLayer: true)
+                await finish()
+                let art = t.activeArt
+                check("trace makes shapes", t.isVector && t.document.layers.count == 2 && !t.document.layers[0].isVisible && art?.shapes.count == 2 && t.activeLayer?.exposures.count == 2, "\(art?.shapes.count ?? -1) shapes")
+                let after = r.pixels(t.document, frame: 0)
+                let off = stride(from: 0, to: before.count, by: 4).filter { abs(Int(before[$0]) - Int(after[$0])) > 90 || abs(Int(before[$0 + 2]) - Int(after[$0 + 2])) > 90 }.count
+                check("trace looks the same", off < 60, "\(off) pixels differ")
+                t.undo()
+                check("trace undoes", t.document.layers.count == 1 && t.document.layers[0].isVisible)
+
+                // A picture twice as wide as the page.
+                let wide = UIGraphicsImageRenderer(size: CGSize(width: 1200, height: 200)).image { c in UIColor.green.setFill(); c.fill(CGRect(x: 0, y: 0, width: 1200, height: 200)) }
+                t.addPicture(data: wide.pngData(), name: "Wide")
+                let p = look(9)
+                check("picture fits the page", p(300, 200) == [0, 255, 0, 255] && p(3, 200)[1] == 255 && p(300, 140) == white && t.activeLayer?.name == "Wide", "\(p(300, 200)) \(p(300, 140))")
+                t.deleteLayer(t.activeLayerID)
+
+                // Save a layer, then use it in a bigger film.
+                let kept = StudioModel.library.list().count
+                t.activate(t.document.layers[0].id)
+                t.saveAsset(.layer, name: "Discs")
+                let saved = StudioModel.library.list()
+                check("library keeps a layer", saved.count == kept + 1 && saved[0].name == "Discs" && UIImage(contentsOfFile: StudioModel.library.thumbnailURL(saved[0].id).path) != nil, t.notice ?? "")
+                let big = AnimDocument.new(name: "Big", width: 1000, height: 800, fps: 12)
+                try store.save(big, changed: [:], codecTag: 1)
+                let other = try StudioModel(loaded: store.load(big.id, codecTag: 1), store: store)
+                other.go(to: 5)
+                other.insertAsset(saved[0].id)
+                other.insertAsset(saved[0].id)
+                let all = other.renderer.pixels(other.document, frame: 5), spot = (300 * 1000 + 330) * 4
+                check("library places artwork centered at the playhead", other.document.layers.count == 3 && other.activeLayer?.exposures.map(\.start) == [5, 13] && Array(all[spot..<spot + 3]) == [255, 0, 0], "\(Array(all[spot..<spot + 3])) \(other.activeLayer?.exposures.map(\.start) ?? [])")
+                check("library copies are separate", Set(other.document.layers.flatMap { $0.exposures.map(\.drawing) }).count == 5)
+                other.saveNow()
+                check("library artwork saves with the film", try store.load(big.id, codecTag: 1).tiles.filter { !$0.value.isEmpty }.count == 4)
+                try StudioModel.library.delete(saved[0].id)
+                t.soundPlayer.shutDown()
+                other.soundPlayer.shutDown()
+            }
+
             // Sound: two seconds of voice, resampled on the way in.
             await m.importSound(try voice(), name: "Voice", at: 0)
             check("sound imports", abs((m.selectedClip?.duration ?? 0) - 2) < 0.01 && m.document.frameCount == 24, "\(m.selectedClip?.duration ?? 0) s, \(m.document.frameCount) frames")

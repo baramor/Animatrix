@@ -851,3 +851,203 @@ final class ToolTests: XCTestCase {
         XCTAssertEqual(store.versions(of: doc.id).count, 0); XCTAssertEqual(store.films().count, 1)
     }
 }
+
+/// Soft-edged test pictures.
+private func painted(_ w: Int, _ h: Int, _ color: (Double, Double) -> (Double, Double, Double, Double)) -> Bitmap {
+    var b = Bitmap(width: w, height: h)
+    for y in 0..<h { for x in 0..<w {
+        var s = (0.0, 0.0, 0.0, 0.0)
+        for (dx, dy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+            let c = color(Double(x) + dx, Double(y) + dy)
+            s.0 += c.0 * c.3; s.1 += c.1 * c.3; s.2 += c.2 * c.3; s.3 += c.3
+        }
+        let i = (y * w + x) * 4
+        b.px[i] = UInt8(s.0 * 63.75); b.px[i + 1] = UInt8(s.1 * 63.75); b.px[i + 2] = UInt8(s.2 * 63.75); b.px[i + 3] = UInt8(s.3 * 63.75)
+    } }
+    return b
+}
+private let clear = (0.0, 0.0, 0.0, 0.0)
+private func toLine(_ x: Double, _ y: Double, _ a: (Double, Double), _ b: (Double, Double)) -> Double {
+    let dx = b.0 - a.0, dy = b.1 - a.1, t = min(max(((x - a.0) * dx + (y - a.1) * dy) / (dx * dx + dy * dy), 0), 1)
+    return hypot(x - a.0 - dx * t, y - a.1 - dy * t)
+}
+/// Overlap of two pictures' paint, 1 when they match.
+private func overlap(_ a: Bitmap, _ b: Bitmap) -> Double {
+    var both = 0.0, any = 0.0
+    for i in stride(from: 3, to: a.px.count, by: 4) { both += Double(min(a.px[i], b.px[i])); any += Double(max(a.px[i], b.px[i])) }
+    return both / max(any, 1)
+}
+
+final class InBetweenTests: XCTestCase {
+    private func ball(_ x: Double, _ y: Double) -> Bitmap {
+        painted(240, 160) { px, py in let d = hypot(px - x, py - y); return d < 16 ? (1, 0.5, 0.1, 1) : (d < 20 ? (0, 0, 0, 1) : clear) }
+    }
+    func testBallTravels() {
+        let made = InBetween(from: ball(40, 40), to: ball(190, 110))!
+        for (t, x, y) in [(0.0, 40.0, 40.0), (0.25, 77.5, 57.5), (0.5, 115, 75), (0.75, 152.5, 92.5), (1, 190, 110)] {
+            let o = overlap(made.frame(t), ball(x, y))
+            XCTAssertGreaterThan(o, 0.93, "at \(t)")
+        }
+    }
+    func testTwoBallsKeepTheirColors() {
+        func two(_ a: (Double, Double), _ b: (Double, Double)) -> Bitmap {
+            painted(240, 160) { x, y in hypot(x - a.0, y - a.1) < 15 ? (1, 0, 0, 1) : (hypot(x - b.0, y - b.1) < 15 ? (0, 0, 1, 1) : clear) }
+        }
+        // They pass each other: nearest is not the right partner.
+        let made = InBetween(from: two((40, 40), (100, 120)), to: two((100, 40), (40, 120)))!
+        XCTAssertEqual(made.pairCount, 2)
+        let m = made.frame(0.4)
+        XCTAssertEqual(m.px[(40 * 240 + 64) * 4], 255); XCTAssertEqual(m.px[(40 * 240 + 64) * 4 + 2], 0)
+        XCTAssertEqual(m.px[(120 * 240 + 76) * 4 + 2], 255)
+    }
+    func testBarTurnsInsteadOfShrinking() {
+        func bar(_ degrees: Double) -> Bitmap {
+            let r = degrees * .pi / 180
+            return painted(200, 200) { x, y in
+                let u = (x - 100) * cos(r) + (y - 100) * sin(r), v = -(x - 100) * sin(r) + (y - 100) * cos(r)
+                return abs(u) < 60 && abs(v) < 9 ? (u > 0 ? (0.9, 0.2, 0.2, 1) : (0.2, 0.3, 0.9, 1)) : clear
+            }
+        }
+        let made = InBetween(from: bar(0), to: bar(70))!
+        XCTAssertGreaterThan(overlap(made.frame(0.49), bar(34.3)), 0.85)
+        XCTAssertGreaterThan(overlap(made.frame(0.75), bar(52.5)), 0.85)
+    }
+    func testArmSwingsWhileBodyStays() {
+        func figure(_ degrees: Double) -> Bitmap {
+            let r = degrees * .pi / 180, hand = (100 + 62 * cos(r), 70 + 62 * sin(r))
+            return painted(220, 200) { x, y in
+                abs(x - 88) < 18 && abs(y - 110) < 56 ? (0.2, 0.5, 0.8, 1) : (toLine(x, y, (100, 70), hand) < 7 ? (0.95, 0.75, 0.6, 1) : clear)
+            }
+        }
+        let made = InBetween(from: figure(20), to: figure(-25))!
+        for (t, d) in [(0.3, 6.5), (0.5, -2.5), (0.8, -16.0)] {
+            let o = overlap(made.frame(t), figure(d))
+            XCTAssertGreaterThan(o, 0.86, "at \(t)")
+        }
+        let m = made.frame(0.45)
+        XCTAssertGreaterThan(m.px[(150 * 220 + 88) * 4 + 3], 250, "the body has no holes")
+        XCTAssertLessThan(m.px[(150 * 220 + 40) * 4 + 3], 5)
+    }
+    func testLoneThingsSwapHalfway() {
+        let a = painted(200, 120) { x, y in hypot(x - 50, y - 60) < 15 ? (1, 0, 0, 1) : clear }
+        let b = painted(200, 120) { x, y in hypot(x - 60, y - 60) < 15 ? (1, 0, 0, 1) : (hypot(x - 160, y - 30) < 5 ? (0, 0, 0, 1) : clear) }
+        let made = InBetween(from: a, to: b)!
+        XCTAssertEqual(made.frame(0.4).px[(30 * 200 + 160) * 4 + 3], 0); XCTAssertEqual(made.frame(0.6).px[(30 * 200 + 160) * 4 + 3], 255)
+        XCTAssertNil(InBetween(from: a, to: Bitmap(width: 200, height: 120)))
+    }
+    func testTimelinePlacement() {
+        var l = AnimLayer(name: "L")
+        let ids = (0..<3).map { _ in UUID() }
+        l.exposures = [Exposure(drawing: UUID(), start: 0, length: 10), Exposure(drawing: UUID(), start: 10, length: 2)]
+        var held = l
+        held.insertBetweens(ids, after: 0, inHold: true, length: 2)
+        XCTAssertEqual(held.exposures.map(\.start), [0, 2, 5, 7, 10]); XCTAssertEqual(held.exposures.map(\.length), [2, 3, 2, 3, 2])
+        l.insertBetweens(ids, after: 0, inHold: false, length: 2)
+        XCTAssertEqual(l.exposures.map(\.start), [0, 10, 12, 14, 16])
+    }
+    func testBitmapTiles() {
+        let b = ball(200, 100), t = b.tiles(codec: RawCodec())
+        XCTAssertEqual(Bitmap(t, width: 240, height: 160, codec: RawCodec()).px, b.px)
+        let wide = painted(600, 300) { x, _ in x > 520 ? (0, 0, 0, 1) : clear }, w = wide.tiles(codec: RawCodec())
+        XCTAssertEqual(Set(w.keys.map(\.x)), [2]); XCTAssertEqual(Bitmap(w, width: 600, height: 300, codec: RawCodec()).px, wide.px)
+        let moved = b.placed(width: 100, height: 300, dx: -150, dy: 50)
+        XCTAssertEqual(moved.px[(150 * 100 + 50) * 4 + 3], 255); XCTAssertEqual(moved.px[(20 * 100 + 50) * 4 + 3], 0)
+    }
+}
+
+final class TraceTests: XCTestCase {
+    /// Paints shapes back the simple way.
+    private func render(_ art: VectorArt, _ w: Int, _ h: Int) -> Bitmap {
+        painted(w, h) { x, y in
+            for s in art.shapes.reversed() where s.isInside(x, y) { let c = s.fill!.color; return (c.r, c.g, c.b, 1) }
+            return clear
+        }
+    }
+    func testOutlinedBall() {
+        let b = painted(120, 120) { x, y in let d = hypot(x - 60, y - 60); return d < 34 ? (1, 0.5, 0.1, 1) : (d < 40 ? (0, 0, 0, 1) : clear) }
+        let art = Tracer.trace(b)
+        XCTAssertEqual(art.shapes.count, 2, "one outline, one fill: soft edges make no extra shapes")
+        XCTAssertLessThan(art.shapes.map(\.nodes.count).max()!, 14, "few points to edit")
+        XCTAssertGreaterThan(overlap(render(art, 120, 120), b), 0.97)
+        let c = art.shapes[1].fill!.color
+        XCTAssertEqual(c.r, 1, accuracy: 0.02); XCTAssertEqual(c.g, 0.5, accuracy: 0.02)
+    }
+    func testRingKeepsItsHole() {
+        let b = painted(120, 120) { x, y in let d = hypot(x - 60, y - 60); return d < 40 && d > 22 ? (0, 0.6, 0.3, 1) : clear }
+        let art = Tracer.trace(b)
+        XCTAssertEqual(art.shapes.count, 1)
+        XCTAssertGreaterThan(overlap(render(art, 120, 120), b), 0.95)
+        XCTAssertFalse(art.shapes[0].isInside(60.3, 60.2))
+    }
+    func testSquareStaysSquareAndNeighborsMeet() {
+        let b = painted(100, 80) { x, y in y > 20 && y < 60 && x > 10 && x < 90 ? (x < 50 ? (1, 0, 0, 1) : (0, 0, 1, 1)) : clear }
+        let art = Tracer.trace(b)
+        XCTAssertEqual(art.shapes.count, 2)
+        let r = render(art, 100, 80)
+        XCTAssertGreaterThan(overlap(r, b), 0.96)
+        for y in 25..<55 { for x in 45..<55 { XCTAssertGreaterThan(r.px[(y * 100 + x) * 4 + 3], 250, "no gap at \(x)") } }
+        XCTAssertTrue(art.shapes[0].isInside(12, 22) || art.shapes[1].isInside(12, 22), "corners stay sharp")
+    }
+    func testThinLinesAndColorLimit() {
+        let line = painted(120, 60) { x, y in toLine(x, y, (10, 15), (110, 45)) < 1.2 ? (0, 0, 0, 1) : clear }
+        XCTAssertGreaterThan(overlap(render(Tracer.trace(line, .init(colors: 4, detail: 1)), 120, 60), line), 0.6)
+        let bands = painted(120, 40) { x, _ in (Double(Int(x / 12)) / 10, 0.3, 0.5, 1) }
+        XCTAssertLessThanOrEqual(Set(Tracer.trace(bands, .init(colors: 3, detail: 0.5)).shapes.map { $0.fill!.color }).count, 3)
+        XCTAssertTrue(Tracer.trace(Bitmap(width: 50, height: 50)).shapes.isEmpty)
+    }
+}
+
+final class AssetTests: XCTestCase {
+    func testCharacterCanBeReusedTwice() {
+        var doc = AnimDocument.new(name: "F", width: 400, height: 300, fps: 12)
+        var rig = Rig(name: "Bob")
+        let hip = Bone(name: "Hip", x: 100, y: 100, tipX: 100, tipY: 50), arm = Bone(name: "Arm", parent: hip.id, x: 100, y: 50, tipX: 140, tipY: 50)
+        rig.add(hip); rig.add(arm)
+        var pose = RigPose()
+        pose[arm.id] = BonePose(rotation: 30)
+        pose.pins = [arm.id]
+        rig.keys = [RigKey(frame: 5, pose: pose)]
+        doc.rigs = [rig]
+        doc.layers[0].rig = rig.id
+        doc.layers[0].rigBones = [arm.id]
+        doc.layers[0].weights = [WeightDab(bone: arm.id, x: 120, y: 50, radius: 9, strength: 1)]
+        doc.layers[0].exposures[0].start = 4
+        doc.layers.append(AnimLayer(name: "Other"))
+        let saved = doc.asset(.character, layer: doc.layers[0].id, frame: 0, name: "Bob")!
+        XCTAssertEqual(saved.layers.count, 1); XCTAssertEqual(saved.layers[0].exposures[0].start, 0); XCTAssertEqual(saved.rigs![0].keys[0].frame, 1)
+        var one = saved.renewed().document
+        one.slide(dx: 50, dy: -10)
+        doc.insert(one, above: 0, at: 8)
+        doc.insert(saved.renewed().document, above: 0, at: 0)
+        XCTAssertEqual(doc.layers.map(\.name), ["Layer 1", "Layer 1", "Layer 1", "Other"])
+        XCTAssertEqual(Set(doc.layers.map(\.id)).count, 4); XCTAssertEqual(Set(doc.rigs!.map(\.id)).count, 3)
+        XCTAssertEqual(Set(doc.rigs!.flatMap { $0.bones.map(\.id) }).count, 6)
+        let r = doc.rigs![1], l = doc.layers[2]
+        XCTAssertEqual(l.rig, r.id); XCTAssertEqual(l.rigBones, [r.bones[1].id]); XCTAssertEqual(l.weights![0].bone, r.bones[1].id); XCTAssertEqual(l.weights![0].x, 170)
+        XCTAssertEqual(r.bones[1].parent, r.bones[0].id); XCTAssertEqual(r.bones[1].x, 150); XCTAssertEqual(r.bones[1].tipY, 40)
+        XCTAssertEqual(r.keys[0].frame, 9); XCTAssertEqual(r.keys[0].pose[r.bones[1].id].rotation, 30); XCTAssertEqual(r.keys[0].pose.pins, [r.bones[1].id])
+        XCTAssertEqual(l.exposures[0].start, 8)
+    }
+}
+final class FigureTests: XCTestCase {
+    func testOutlinedCharacterRaisesAnArm() {
+        func guy(_ arm: Double, _ leg: Double, _ dx: Double) -> Bitmap {
+            painted(300, 300) { x0, y in
+                let x = x0 - dx
+                func limb(_ a: (Double, Double), _ deg: Double, _ len: Double) -> Double { let r = deg * .pi / 180; return toLine(x, y, a, (a.0 + len * cos(r), a.1 + len * sin(r))) }
+                let head = hypot(x - 150, y - 70) - 32, body = toLine(x, y, (150, 125), (150, 175)) - 24
+                let a1 = limb((165, 118), arm, 60) - 9, a2 = limb((135, 118), 150, 55) - 9, l1 = limb((160, 190), 90 - leg, 65) - 10, l2 = limb((140, 190), 90 + leg, 65) - 10
+                if hypot(x - 160, y - 64) < 4 || hypot(x - 140, y - 64) < 4 { return (0, 0, 0, 1) }
+                let d = min(head, body, a1, a2, l1, l2)
+                if d > 0 { return clear }; if d > -3.5 { return (0.1, 0.1, 0.15, 1) }
+                return head < -3 ? (1, 0.8, 0.65, 1) : (body < -3 ? (0.8, 0.2, 0.2, 1) : (min(a1, a2) < -3 ? (1, 0.8, 0.65, 1) : (0.2, 0.3, 0.7, 1)))
+            }
+        }
+        let made = InBetween(from: guy(40, 8, 0), to: guy(-35, 28, 25))!
+        for (t, arm, leg, x) in [(0.25, 21.25, 13.0, 6.25), (0.49, 3.25, 17.8, 12.25), (0.51, 1.75, 18.2, 12.75), (0.75, -16.25, 23.0, 18.75)] {
+            XCTAssertGreaterThan(overlap(made.frame(t), guy(arm, leg, x)), 0.77, "at \(t)")
+        }
+        let art = Tracer.trace(guy(40, 8, 0))
+        XCTAssertEqual(art.shapes.count, 9, "outline, head, eyes, body and limbs")
+    }
+}

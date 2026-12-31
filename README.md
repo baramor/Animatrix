@@ -2,7 +2,7 @@
 
 A native 2D animation studio for iPad (iPadOS 17 or later), written in Swift, SwiftUI and Metal.
 
-## What works in this version (0.8)
+## What works in this version (0.9)
 
 This covers phases 1 to 3 of the plan, phase 4 apart from the items listed below, phases 5 and 7, and phase 6 apart from multiple cameras. Everything on screen is meant to do something; there are no placeholder buttons.
 
@@ -15,6 +15,9 @@ This covers phases 1 to 3 of the plan, phase 4 apart from the items listed below
 - **Lip-sync:** mouth shapes suggested from the sound alone or from typed dialogue, a starter mouth for each shape that can be redrawn once and changes everywhere, and hand editing on the timeline.
 - **Motion:** keyframes for position, size, rotation and opacity on every layer; easing presets including bounce, elastic, anticipate and overshoot; an editable timing curve; a graph editor; curved motion paths shown on the canvas; a movable pivot. You can keep drawing on a layer while it moves.
 - **Camera:** pan, zoom, turn and handheld shake over a canvas larger than the finished picture.
+- **In-betweens:** draws the frames between two painted drawings by matching and bending their parts, as ordinary drawings you can touch up.
+- **Tracing:** turns painted drawings into editable vector shapes, with a live preview.
+- **Library:** saves drawings, layers and rigged characters for use in any film; pictures and photos can be added as layers.
 - **Scenes and storyboard:** films of many scenes with notes, planned lengths, dissolves, fades, wipes and pushes, music under the whole film, full playback, one-file export and a printable PDF.
 - **Effects:** 18 stackable effects for layers and the whole picture, including blur, motion blur that follows movement, glow, bloom, shadows, outlines, color correction, levels, curves, gradient maps, grain, distortion and color removal. All are non-destructive and can be animated, copied and saved as looks.
 - **Onion skin:** separate counts, tints and on/off for previous and next drawings.
@@ -23,7 +26,7 @@ This covers phases 1 to 3 of the plan, phase 4 apart from the items listed below
 
 ## Not built yet
 
-Tracing painted art into vectors, automatic in-betweens for painted drawings, multiple cameras, sound at other playback speeds, AI tools, an asset library.
+Multiple cameras, sound at other playback speeds, AI tools.
 
 ## Layout
 
