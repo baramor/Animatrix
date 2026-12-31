@@ -49,6 +49,30 @@ extension AnimLayer {
         shift(from: i + 1, by: delta > 0 ? max(0, delta - gap) : (gap == 0 ? delta : 0))
     }
 
+    /// Drags a drawing's end. Its start never moves.
+    /// With `keepsOthers`, no other drawing changes: it stops at the next one, and shortening it leaves a gap.
+    /// Otherwise the drawings right behind it stay attached and move along.
+    mutating func dragEnd(of id: UUID, to end: Int, keepsOthers: Bool) {
+        guard let i = exposures.firstIndex(where: { $0.id == id }) else { return }
+        let end = max(exposures[i].start + 1, end)
+        guard keepsOthers else { setLength(of: id, to: end - exposures[i].start); return }
+        let most = i + 1 < exposures.count ? exposures[i + 1].start : Int.max
+        exposures[i].length = min(end, most) - exposures[i].start
+    }
+
+    /// Drags a drawing's start. Its end never moves, and neither does anything after it.
+    /// With `keepsOthers`, it stops at the drawing before. Otherwise a drawing right before it stays attached:
+    /// it holds longer to fill in, or gives up frames, down to its last one.
+    mutating func dragStart(of id: UUID, to start: Int, keepsOthers: Bool) {
+        guard let i = exposures.firstIndex(where: { $0.id == id }) else { return }
+        let e = exposures[i], before = i > 0 ? exposures[i - 1] : nil
+        let least = before.map { keepsOthers ? $0.end : $0.start + 1 } ?? 0
+        let start = min(max(start, least), e.end - 1)
+        if let before, !keepsOthers, before.end == e.start || start < before.end { exposures[i - 1].length = start - before.start }
+        exposures[i].start = start
+        exposures[i].length = e.end - start
+    }
+
     /// Lifts a drawing out and drops it at `frame`. Landing on another drawing
     /// inserts before or after it, whichever edge is nearer.
     mutating func move(_ id: UUID, toFrame frame: Int) {

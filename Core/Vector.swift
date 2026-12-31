@@ -51,6 +51,8 @@ struct VShape: Hashable, Codable, Identifiable {
     var width = 4.0
     var fill: VFill?
     var opacity = 1.0
+    /// Set when the shape is text; see Text.swift.
+    var text: VText?
 
     var segmentCount: Int { nodes.count < 2 ? 0 : (isClosed ? nodes.count : nodes.count - 1) }
     var hasEvenWidth: Bool { nodes.allSatisfy { abs($0.w - nodes[0].w) < 0.005 } }
@@ -89,7 +91,9 @@ struct VShape: Hashable, Codable, Identifiable {
         guard let f = pts.first else { return nil }
         var x0 = f.x, x1 = f.x, y0 = f.y, y1 = f.y
         for p in pts { x0 = min(x0, p.x); x1 = max(x1, p.x); y0 = min(y0, p.y); y1 = max(y1, p.y) }
-        let pad = stroke == nil ? 0 : width * (nodes.map(\.w).max() ?? 1) / 2
+        var pad = stroke == nil ? 0 : width * (nodes.map(\.w).max() ?? 1) / 2
+        // Swashes and slanted letters can reach out of their box.
+        if let t = text, let m = textMatrix { pad += t.size * 0.4 * max(hypot(m.a, m.b), hypot(m.c, m.d)) }
         return CGRect(x: x0 - pad, y: y0 - pad, width: x1 - x0 + pad * 2, height: y1 - y0 + pad * 2)
     }
 
@@ -130,6 +134,7 @@ struct VShape: Hashable, Codable, Identifiable {
 
     /// `slack` widens thin lines so a fingertip can find them.
     func isHit(_ x: Double, _ y: Double, slack: Double) -> Bool {
+        if text != nil { return isInside(x, y) || (nearest(x, y)?.distance ?? .infinity) <= slack * 0.5 }
         if let n = nearest(x, y), n.distance <= (stroke == nil ? 0 : width * n.w / 2) + slack { return true }
         return fill != nil && isInside(x, y)
     }
@@ -367,6 +372,7 @@ extension VectorArt {
 extension VShape {
     static func morph(_ a: VShape, _ b: VShape, _ t: Double) -> VShape {
         guard !a.nodes.isEmpty, !b.nodes.isEmpty else { return t < 0.5 ? a : b }
+        if (a.text == nil) != (b.text == nil) { return t < 0.5 ? a : b }
         var from = a, to = b
         // An edited copy still has its points in order. Anything else needs lining up.
         let isEdited = a.id == b.id && a.nodes.count == b.nodes.count
@@ -391,6 +397,7 @@ extension VShape {
                                  outX: mix(p.outX, q.outX), outY: mix(p.outY, q.outY), w: max(0, mix(p.w, q.w)), isCorner: p.isCorner && q.isCorner)
         }
         out.isClosed = t < 0.5 ? a.isClosed : b.isClosed
+        out.text = t < 0.5 ? a.text : b.text
         out.stroke = blend(a.stroke, b.stroke)
         out.width = max(0, mix(a.stroke == nil ? b.width : a.width, b.stroke == nil ? a.width : b.width))
         out.opacity = a.opacity + (b.opacity - a.opacity) * k
@@ -457,6 +464,9 @@ enum SVG {
         var defs = "", body = "", gradients = 0
 
         func path(_ s: VShape) -> String {
+            if let t = s.text, let m = s.textMatrix {
+                return (TextOutline.loops?(t) ?? []).map { path(VShape(nodes: $0, isClosed: true).transformed(m)) }.joined()
+            }
             guard let f = s.nodes.first else { return "" }
             var d = "M\(n(f.x)) \(n(f.y))"
             for i in 0..<s.segmentCount {
@@ -475,6 +485,8 @@ enum SVG {
             body += ">\n"
             for s in art.shapes {
                 body += "<g opacity=\"\(n(s.opacity))\">"
+                // An outline goes behind letters, or it would eat into them.
+                if s.text != nil, let stroke = s.stroke, s.width > 0 { body += "<path d=\"\(path(s))\" fill=\"none\" \(paint("stroke", stroke)) stroke-width=\"\(n(s.width * 2))\" stroke-linejoin=\"round\"/>" }
                 if let fill = s.fill {
                     var with = paint("fill", fill.color)
                     if let end = fill.end {
@@ -487,7 +499,7 @@ enum SVG {
                     }
                     body += "<path d=\"\(path(s))\" \(with)/>"
                 }
-                if let stroke = s.stroke {
+                if let stroke = s.stroke, s.text == nil {
                     if s.nodes.count > 1 && s.hasEvenWidth {
                         body += "<path d=\"\(path(s))\" fill=\"none\" \(paint("stroke", stroke)) stroke-width=\"\(n(s.width * s.nodes[0].w))\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"
                     } else {

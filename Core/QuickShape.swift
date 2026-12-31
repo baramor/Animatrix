@@ -202,6 +202,28 @@ struct QuickShape: Equatable {
         }
     }
 
+    /// Stamps along any path, for shapes whose points were edited.
+    static func stamps(along s: VShape, brush: Brush, pressure: Double) -> [Stamp] {
+        guard s.nodes.count > 1 else { return [] }
+        var brush = brush
+        brush.stabilization = 0
+        // Corners split the line, so each side starts and ends crisply.
+        var runs: [[VPoint]] = [], run = [VPoint(x: s.nodes[0].x, y: s.nodes[0].y, w: s.nodes[0].w)]
+        for i in 0..<s.segmentCount {
+            let (a, b) = s.ends(i), isStraight = a.outX == 0 && a.outY == 0 && b.inX == 0 && b.inY == 0, n = isStraight ? 1 : 32
+            for k in 1...n { run.append(s.point(i, Double(k) / Double(n))) }
+            if b.isCorner, i < s.segmentCount - 1 { runs.append(run); run = [run[run.count - 1]] }
+        }
+        runs.append(run)
+        var out: [Stamp] = []
+        for (n, run) in runs.enumerated() {
+            var b = StrokeBuilder(brush: brush, seed: UInt64(n + 1))
+            for q in run { out += b.add(StrokeSample(position: CGPoint(x: q.x, y: q.y), pressure: pressure * q.w)) }
+            out += b.finish()
+        }
+        return out
+    }
+
     // MARK: Geometry
 
     private static func away(_ a: P, _ b: P) -> Double { hypot(a.x - b.x, a.y - b.y) }

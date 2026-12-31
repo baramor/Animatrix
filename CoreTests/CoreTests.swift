@@ -1466,3 +1466,133 @@ final class ColorAndBackupTests: XCTestCase {
         XCTAssertFalse(fm.fileExists(atPath: base.appendingPathComponent("evil").path))
     }
 }
+
+final class EdgeTests: XCTestCase {
+    private func layer() -> AnimLayer {
+        var l = AnimLayer(name: "L")
+        l.exposures = [(0, 4), (4, 4), (8, 6), (20, 4)].map { Exposure(drawing: UUID(), start: $0.0, length: $0.1) }
+        return l
+    }
+    private func spans(_ l: AnimLayer) -> [[Int]] { l.exposures.map { [$0.start, $0.end] } }
+
+    func testHoldingLeavesOthersAlone() {
+        var l = layer(), id = l.exposures[1].id
+        l.dragEnd(of: id, to: 12, keepsOthers: true)
+        XCTAssertEqual(spans(l), [[0, 4], [4, 8], [8, 14], [20, 24]], "stops at the next drawing")
+        l.dragEnd(of: id, to: 6, keepsOthers: true)
+        XCTAssertEqual(spans(l), [[0, 4], [4, 6], [8, 14], [20, 24]], "leaves a gap")
+        l.dragStart(of: id, to: 1, keepsOthers: true)
+        XCTAssertEqual(spans(l)[1], [4, 6])
+        l.dragStart(of: id, to: 5, keepsOthers: true)
+        XCTAssertEqual(spans(l), [[0, 4], [5, 6], [8, 14], [20, 24]])
+        l.dragStart(of: id, to: 30, keepsOthers: true)
+        XCTAssertEqual(spans(l)[1], [5, 6], "never less than a frame")
+        id = l.exposures[3].id
+        l.dragEnd(of: id, to: 90, keepsOthers: true); l.dragStart(of: id, to: 15, keepsOthers: true)
+        XCTAssertEqual(spans(l)[3], [15, 90])
+    }
+    func testDraggingAtOnceKeepsThemAttached() {
+        var l = layer(), id = l.exposures[1].id
+        l.dragEnd(of: id, to: 10, keepsOthers: false)
+        XCTAssertEqual(spans(l), [[0, 4], [4, 10], [10, 16], [22, 26]])
+        l = layer(); id = l.exposures[1].id
+        l.dragStart(of: id, to: 2, keepsOthers: false)
+        XCTAssertEqual(spans(l), [[0, 2], [2, 8], [8, 14], [20, 24]], "the one before gives up frames")
+        l.dragStart(of: id, to: 6, keepsOthers: false)
+        XCTAssertEqual(spans(l), [[0, 6], [6, 8], [8, 14], [20, 24]], "and holds longer to fill in")
+        l.dragStart(of: id, to: -5, keepsOthers: false)
+        XCTAssertEqual(spans(l)[0], [0, 1])
+        id = l.exposures[3].id
+        l.dragStart(of: id, to: 17, keepsOthers: false)
+        XCTAssertEqual(spans(l)[2], [8, 14], "a gap is used up first")
+        l.dragStart(of: id, to: 12, keepsOthers: false)
+        XCTAssertEqual(spans(l)[2...3], [[8, 12], [12, 24]])
+        XCTAssertEqual(l.exposures.first { $0.id == id }?.end, 24, "the end never moves")
+    }
+}
+
+final class SimplifyTests: XCTestCase {
+    private func away(_ a: VShape, _ b: VShape) -> Double { a.flattened(scale: 3).map { b.nearest($0.x, $0.y)!.distance }.max()! }
+
+    func testWobblyEdgesBecomeStraight() {
+        // The kind of outline tracing gives: straight sides with a wobble, and a bunch of points at each corner.
+        var rng = SplitMix64(state: 4), nodes: [VNode] = []
+        let c = [(100.0, 100.0), (700, 130), (690, 500), (110, 480)]
+        for i in 0..<4 {
+            let a = c[i], b = c[(i + 1) % 4]
+            for k in 0..<9 {
+                let t = Double(k) / 9
+                nodes.append(VNode(x: a.0 + (b.0 - a.0) * t + rng.signed() * 1.6, y: a.1 + (b.1 - a.1) * t + rng.signed() * 1.6))
+            }
+            nodes.append(VNode(x: b.0 - 2, y: b.1 - 1))
+        }
+        var s = VShape(nodes: nodes, isClosed: true)
+        for i in s.nodes.indices { s.smooth(i) }
+        let t = s.simplified(within: 5)
+        XCTAssertLessThanOrEqual(t.nodes.count, 5, "\(s.nodes.count) points became \(t.nodes.count)")
+        XCTAssertLessThan(away(s, t), 7.5); XCTAssertLessThan(away(t, s), 7.5)
+        XCTAssertTrue(t.nodes.allSatisfy { hypot($0.outX, $0.outY) == 0 && $0.isCorner }, "straight sides with corners")
+        XCTAssertGreaterThan(s.simplified(within: 0.4).nodes.count, 12, "a small amount keeps the wobble")
+    }
+
+    func testCurvesStayCurved() {
+        var s = VShape(nodes: (0..<40).map { let t = Double($0) / 40 * 2 * .pi; return VNode(x: 300 + 160 * cos(t), y: 300 + 90 * sin(t)) }, isClosed: true)
+        for i in s.nodes.indices { s.smooth(i) }
+        let t = s.simplified(within: 2)
+        XCTAssertLessThanOrEqual(t.nodes.count, 6); XCTAssertLessThan(away(s, t), 3)
+        XCTAssertTrue(t.nodes.allSatisfy { !$0.isCorner })
+        // More is never more points.
+        let all = Simplifier(s, upTo: 40)
+        var last = 99
+        for k in stride(from: 0.2, through: 40, by: 1.3) { let n = all.result(within: k).nodes.count; XCTAssertLessThanOrEqual(n, last); last = n }
+        XCTAssertGreaterThanOrEqual(last, 3)
+    }
+
+    func testLinesKeepTheirEndsAndWidth() {
+        let nodes = (0...30).map { VNode(x: Double($0) * 10, y: 50 + sin(Double($0) * 1.3), w: $0 < 15 ? 0.2 : 1) }
+        let s = VShape(nodes: nodes, stroke: RGBA(r: 0, g: 0, b: 0), width: 20), t = s.simplified(within: 3)
+        XCTAssertEqual(t.nodes.first?.x, 0); XCTAssertEqual(t.nodes.last?.x, 300); XCTAssertEqual(t.id, s.id)
+        XCTAssertGreaterThan(t.nodes.count, 2, "a change in width needs points"); XCTAssertLessThan(t.nodes.count, 9)
+        let two = VShape(nodes: Array(nodes[0...1]))
+        XCTAssertEqual(two.simplified(within: 50), two)
+    }
+
+    func testHolesStayShut() {
+        // A frame traced at low detail: a hole joined to its outline by a slit.
+        var b = Bitmap(width: 300, height: 240)
+        for y in 0..<240 { for x in 0..<300 {
+            let wob = Int(2 * sin(Double(x + y) / 9))
+            let outer = x > 30 + wob && x < 270 + wob && y > 30 + wob && y < 210 - wob, inner = x > 44 - wob && x < 256 - wob && y > 44 + wob && y < 196 + wob
+            if outer && !inner { b.px[(y * 300 + x) * 4 + 3] = 255 }
+        } }
+        let fine = Tracer.trace(b, .init(colors: 2, detail: 1)).shapes[0], loose = Tracer.trace(b, .init(colors: 2, detail: 0)).shapes[0]
+        XCTAssertLessThan(loose.nodes.count, fine.nodes.count / 2, "\(fine.nodes.count) to \(loose.nodes.count)")
+        XCTAssertTrue(loose.isInside(37, 120)); XCTAssertFalse(loose.isInside(150, 120)); XCTAssertFalse(loose.isInside(10, 10))
+        for (x, y) in [(150.0, 37.0), (263, 120), (150, 203)] { XCTAssertTrue(loose.isInside(x, y)) }
+        // The slit's sides still lie on each other.
+        var twins: [String: Int] = [:]
+        for n in loose.nodes { twins["\((n.x * 20).rounded()) \((n.y * 20).rounded())", default: 0] += 1 }
+        XCTAssertEqual(twins.values.filter { $0 == 2 }.count, 2)
+    }
+
+    func testEditedShapesPaint() {
+        let q = QuickShape(figure: .polygon([.init(x: 10, y: 10), .init(x: 110, y: 10), .init(x: 110, y: 80), .init(x: 10, y: 80)])), b = Brush.presets[2]
+        let a = q.stamps(brush: b, pressure: 0.7), c = QuickShape.stamps(along: q.shape, brush: b, pressure: 0.7)
+        XCTAssertEqual(a.count, c.count, "the same marks until it's edited"); XCTAssertEqual(a.first?.x, c.first?.x); XCTAssertEqual(a.last?.y, c.last?.y)
+    }
+
+    func testTextBoxes() throws {
+        var t = VText(string: "Hi", width: 200, height: 100)
+        var s = VShape(text: t, at: 500, 300, color: RGBA(r: 0, g: 0, b: 0))
+        XCTAssertEqual(s.nodes[0].x, 400); XCTAssertTrue(s.isHit(500, 300, slack: 0)); XCTAssertFalse(s.isHit(700, 300, slack: 0))
+        s = s.transformed(Affine(a: 0, b: 2, c: -2, d: 0, tx: 0, ty: 0))
+        t.string = "Hello"; t.width = 400
+        let m = s.textMatrix!
+        s.setText(t)
+        XCTAssertEqual(s.textMatrix!.a, m.a, accuracy: 1e-9); XCTAssertEqual(s.textMatrix!.b, m.b, accuracy: 1e-9)
+        let mid = s.textMatrix!.apply(200, 0), was = m.apply(100, 0)
+        XCTAssertEqual(mid.x, was.x, accuracy: 1e-9); XCTAssertEqual(mid.y, was.y, accuracy: 1e-9)
+        XCTAssertEqual(try JSONDecoder().decode(VShape.self, from: JSONEncoder().encode(s)).text, t)
+        XCTAssertEqual(s.simplified(within: 500), s)
+    }
+}

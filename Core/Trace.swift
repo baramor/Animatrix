@@ -127,6 +127,9 @@ enum Tracer {
                 }
             }
             var s = VShape(nodes: nodes, isClosed: true)
+            // Less detail means fewer points too: a wobbly edge becomes a straight one.
+            let loose = max(0, 0.65 - detail) / 0.65
+            if loose > 0 { s = s.simplified(within: (0.4 + loose * loose * 4.6) * Double(k)) }
             s.fill = VFill(color: RGBA(r: Double(min(max(c.x, 0), 1)), g: Double(min(max(c.y, 0), 1)), b: Double(min(max(c.z, 0), 1)), a: alpha > 0.97 ? 1 : alpha))
             art.shapes.append(s)
         }
