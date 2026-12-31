@@ -5,6 +5,7 @@ import PackageDescription
 
 let package = Package(
     name: "AnimatrixCore",
+    platforms: [.macOS(.v13)],
     targets: [
         .target(name: "AnimatrixCore", path: "Core"),
         .testTarget(name: "AnimatrixCoreTests", dependencies: ["AnimatrixCore"], path: "CoreTests"),
