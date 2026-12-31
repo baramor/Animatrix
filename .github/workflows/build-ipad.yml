@@ -66,6 +66,9 @@ jobs:
       - name: Self-test on the real renderer
         run: |
           xcrun simctl terminate "$IPAD" com.baramor.animatrix || true
+          # The simulator's sound server needs a while after starting up. Used too early, it stalls and
+          # Apple's audio code quits the app.
+          sleep 100
           # Several rounds, because timing problems don't show every time.
           for round in 1 2 3 4 5 6; do
             xcrun simctl terminate "$IPAD" com.baramor.animatrix 2>/dev/null || true

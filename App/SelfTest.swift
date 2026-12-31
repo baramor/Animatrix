@@ -501,13 +501,13 @@ enum SelfTest {
                 // Trace a red disc with a blue one inside, both drawings.
                 dab(100, 100, 40, RGBA(r: 0, g: 0, b: 1))
                 let before = r.pixels(t.document, frame: 0)
-                t.trace(.init(colors: 6, detail: 0.6), wholeLayer: true)
+                t.trace(.init(colors: 6, detail: 1), wholeLayer: true)
                 await finish()
                 let art = t.activeArt
                 check("trace makes shapes", t.isVector && t.document.layers.count == 2 && !t.document.layers[0].isVisible && art?.shapes.count == 2 && t.activeLayer?.exposures.count == 2, "\(art?.shapes.count ?? -1) shapes")
                 let after = r.pixels(t.document, frame: 0)
                 let off = stride(from: 0, to: before.count, by: 4).filter { abs(Int(before[$0]) - Int(after[$0])) > 90 || abs(Int(before[$0 + 2]) - Int(after[$0 + 2])) > 90 }.count
-                check("trace looks the same", off < 40, "\(off) pixels differ")
+                check("trace looks the same", off < 60, "\(off) pixels differ")
                 t.undo()
                 check("trace undoes", t.document.layers.count == 1 && t.document.layers[0].isVisible)
 

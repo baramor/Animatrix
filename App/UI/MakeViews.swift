@@ -23,7 +23,7 @@ struct InBetweenView: View {
                     Section {
                         Stepper("In-betweens: \(count)", value: $count, in: 1...12).monospacedDigit()
                         Picker("Timing", selection: $timing) { ForEach(Self.timings, id: \.name) { Text($0.name).tag($0.name) } }
-                        Toggle("Fit inside this drawing's hold", isOn: $fits).disabled(hold <= count)
+                        Toggle("Fit inside this drawing's hold", isOn: Binding { fits && hold > count } set: { fits = $0 }).disabled(hold <= count)
                     } footer: {
                         Text(fits && hold > count ? "Nothing later in the film moves." : "Later drawings on this layer move along by \(count * model.newDrawingLength) frames.")
                     }

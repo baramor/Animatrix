@@ -168,7 +168,7 @@ final class StudioUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Layer 1 traced"].firstMatch.waitForExistence(timeout: 60), "the traced layer appears")
         shot("traced")
         app.buttons["Library"].firstMatch.tap()
-        app.buttons["Save"].firstMatch.tap()
+        app.buttons["Save"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         app.buttons["Whole Layer"].firstMatch.tap()
         app.alerts.buttons["Save"].tap()
         let saved = app.buttons["Add Layer 1 traced"].firstMatch
