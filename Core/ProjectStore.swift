@@ -76,15 +76,28 @@ struct ProjectStore {
         var doc = read
         var tiles: [UUID: TileMap] = [:]
         var lost = 0
-        for drawing in doc.drawingIDs {
-            let shapes = vector(f, drawing)
-            if fm.fileExists(atPath: shapes.path) {
-                if let d = try? Data(contentsOf: shapes), let art = try? JSONDecoder().decode(VectorArt.self, from: d) { doc.vectors[drawing] = art } else { lost += 1 }
+        // Big films have thousands of drawings, so read them on every core at once.
+        let ids = Array(doc.drawingIDs), lock = NSLock()
+        var arts: [UUID: VectorArt] = [:]
+        DispatchQueue.concurrentPerform(iterations: ids.count) { n in
+            let drawing = ids[n], shapes = vector(f, drawing), url = cel(f, drawing)
+            var art: VectorArt?, map: TileMap?, missing = 0
+            if FileManager.default.fileExists(atPath: shapes.path) {
+                art = (try? Data(contentsOf: shapes)).flatMap { try? JSONDecoder().decode(VectorArt.self, from: $0) }
+                if art == nil { missing += 1 }
             }
-            let url = cel(f, drawing)
-            guard fm.fileExists(atPath: url.path) else { continue } // never drawn on
-            if let d = try? Data(contentsOf: url), let t = CelFile.decode(d, codecTag: codecTag) { tiles[drawing] = t } else { lost += 1 }
+            // With no file, it was never drawn on.
+            if FileManager.default.fileExists(atPath: url.path) {
+                map = (try? Data(contentsOf: url)).flatMap { CelFile.decode($0, codecTag: codecTag) }
+                if map == nil { missing += 1 }
+            }
+            lock.lock()
+            if let art { arts[drawing] = art }
+            if let map { tiles[drawing] = map }
+            lost += missing
+            lock.unlock()
         }
+        doc.vectors = arts
         return Loaded(document: doc, tiles: tiles, lostDrawings: lost, usedBackup: usedBackup)
     }
 

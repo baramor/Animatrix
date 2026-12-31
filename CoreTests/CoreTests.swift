@@ -1065,3 +1065,128 @@ extension TraceTests {
         }
     }
 }
+
+final class QuickShapeTests: XCTestCase {
+    private typealias P = QuickShape.P
+    /// Shaky handwriting: a slow wander plus a little noise.
+    private func rough(_ p: [P], _ seed: UInt64, _ amount: Double) -> [P] {
+        var rng = SplitMix64(state: seed)
+        let a = rng.signed() * 3, b = rng.signed() * 3
+        return p.enumerated().map { i, q in
+            let t = Double(i) / Double(p.count) * 6.3
+            return P(x: q.x + amount * (sin(t * 2 + a) + rng.signed() * 0.35), y: q.y + amount * (cos(t * 3 + b) + rng.signed() * 0.35))
+        }
+    }
+    private func walk(_ c: [P], closed: Bool, over: Double = 0) -> [P] {
+        let c = closed ? c + [c[0]] : c
+        var out: [P] = []
+        for (a, b) in zip(c, c.dropFirst()) { for i in 0..<30 { let t = Double(i) / 30; out.append(P(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)) } }
+        out.append(c.last!)
+        if over < 0 { out.removeLast(Int(-over)) }
+        return out
+    }
+    private func oval(_ rx: Double, _ ry: Double, _ turn: Double, from: Double = 0, sweep: Double = 2 * .pi) -> [P] {
+        (0...100).map { let t = from + sweep * Double($0) / 100, x = rx * cos(t), y = ry * sin(t); return P(x: 300 + x * cos(turn) - y * sin(turn), y: 300 + x * sin(turn) + y * cos(turn)) }
+    }
+    private func name(_ p: [P]) -> String { QuickShape.recognize(p, size: 30)?.name ?? "nothing" }
+
+    func testRoughShapesAreRecognized() {
+        var wrong: [String] = []
+        func expect(_ want: [String], _ p: [P], _ what: String) { for s in 1...12 { let n = name(rough(p, UInt64(s), 3.2)); if !want.contains(n) { wrong.append("\(what) #\(s): \(n)") } } }
+        expect(["Line"], walk([P(x: 100, y: 100), P(x: 400, y: 180)], closed: false), "line")
+        expect(["Circle"], oval(110, 110, 0, from: 1), "circle")
+        expect(["Circle"], oval(110, 110, 0, from: 1, sweep: 5.8), "circle not quite closed")
+        expect(["Circle", "Ellipse"], oval(110, 110, 0, from: 1, sweep: 6.7), "circle overlapping")
+        expect(["Ellipse"], oval(160, 80, 0.5), "ellipse")
+        expect(["Triangle"], walk([P(x: 300, y: 120), P(x: 420, y: 340), P(x: 170, y: 330)], closed: true), "triangle")
+        expect(["Rectangle", "Square"], walk([P(x: 150, y: 150), P(x: 420, y: 155), P(x: 415, y: 320), P(x: 148, y: 316)], closed: true), "rectangle")
+        expect(["Rectangle"], walk([P(x: 150, y: 150), P(x: 420, y: 155), P(x: 415, y: 320), P(x: 148, y: 316)], closed: true, over: -4), "rectangle with a gap")
+        expect(["Arc"], oval(150, 150, 0, from: 3.4, sweep: 2.2), "arc")
+        expect(["Arc"], oval(150, 150, 0, from: 3.2, sweep: 3.0), "deep arc")
+        expect(["Straight Edges"], walk([P(x: 100, y: 300), P(x: 220, y: 120), P(x: 340, y: 300), P(x: 460, y: 120)], closed: false), "zigzag")
+        XCTAssertTrue(wrong.isEmpty, wrong.joined(separator: "; "))
+    }
+
+    func testShapesLandWhereTheyWereDrawn() {
+        guard case .ellipse(let c, let rx, let ry, let a)? = QuickShape.recognize(rough(oval(160, 80, 0.5), 3, 2), size: 30)?.figure else { return XCTFail() }
+        XCTAssertEqual(c.x, 300, accuracy: 4); XCTAssertEqual(c.y, 300, accuracy: 4); XCTAssertEqual(rx, 160, accuracy: 6); XCTAssertEqual(ry, 80, accuracy: 6); XCTAssertEqual(a, 0.5, accuracy: 0.05)
+        guard case .polygon(let p)? = QuickShape.recognize(rough(walk([P(x: 150, y: 150), P(x: 420, y: 155), P(x: 415, y: 320), P(x: 148, y: 316)], closed: true), 5, 2), size: 30)?.figure else { return XCTFail() }
+        XCTAssertEqual(p[0].y, p[1].y, accuracy: 1e-6, "level"); XCTAssertEqual(p[0].x, 149, accuracy: 6); XCTAssertEqual(p[2].x, 418, accuracy: 6); XCTAssertEqual(p[2].y, 318, accuracy: 6)
+        // An arc passes through its ends and its highest point.
+        let arc = QuickShape(figure: .arc(P(x: 0, y: 0), P(x: 100, y: 0), bow: 20)).runs[0]
+        XCTAssertEqual(arc[0].x, 0, accuracy: 1e-6); XCTAssertEqual(arc[64].x, 100, accuracy: 1e-6); XCTAssertEqual(abs(arc[32].y), 20, accuracy: 1e-6); XCTAssertEqual(arc[32].x, 50, accuracy: 1e-6)
+    }
+
+    func testScribblesAreLeftAlone() {
+        var rng = SplitMix64(state: 9)
+        var p = [P(x: 200, y: 200)]
+        for _ in 0..<60 { p.append(P(x: 200 + rng.signed() * 120, y: 200 + rng.signed() * 120)) }
+        XCTAssertNil(QuickShape.recognize(p, size: 30))
+        XCTAssertNil(QuickShape.recognize([P(x: 0, y: 0), P(x: 4, y: 3)], size: 30))
+        XCTAssertNil(QuickShape.recognize(oval(6, 6, 0), size: 30), "too small to mean anything")
+        // The letter S bows both ways.
+        let s = (0...60).map { P(x: 200 + 60 * sin(Double($0) / 60 * 2 * .pi), y: 100 + Double($0) * 4) }
+        XCTAssertNotEqual(name(s), "Arc")
+    }
+
+    func testDraggingAndEvening() {
+        let e = QuickShape(figure: .ellipse(center: P(x: 100, y: 100), rx: 50, ry: 20, angle: 0))
+        guard case .ellipse(_, let rx, let ry, let a) = e.dragged(from: P(x: 150, y: 100), to: P(x: 200, y: 102)).figure else { return XCTFail() }
+        XCTAssertEqual(rx, 100, accuracy: 0.1); XCTAssertEqual(ry, 40, accuracy: 0.1); XCTAssertEqual(a, 0, "a small slip doesn't tip it")
+        XCTAssertEqual(e.even.name, "Circle")
+        let r = QuickShape(figure: .polygon([P(x: 0, y: 0), P(x: 100, y: 0), P(x: 100, y: 60), P(x: 0, y: 60)]))
+        XCTAssertEqual(r.name, "Rectangle"); XCTAssertEqual(r.even.name, "Square")
+        guard case .polygon(let q) = r.even.figure else { return XCTFail() }
+        XCTAssertEqual(q[0].y, q[1].y, accuracy: 1e-6)
+        guard case .polygon(let t) = QuickShape(figure: .polygon([P(x: 50, y: 0), P(x: 110, y: 90), P(x: 0, y: 95)])).even.figure else { return XCTFail() }
+        XCTAssertEqual(t[1].y, t[2].y, accuracy: 1e-6, "sits flat")
+        guard case .line(_, let end) = QuickShape(figure: .line(P(x: 0, y: 0), P(x: 100, y: 8))).even.figure else { return XCTFail() }
+        XCTAssertEqual(end.y, 0, accuracy: 1e-9)
+        // The vector version follows the painted one.
+        let shape = QuickShape(figure: .ellipse(center: P(x: 100, y: 100), rx: 50, ry: 20, angle: 0.4))
+        for p in shape.runs[0] { XCTAssertLessThan(shape.shape.nearest(p.x, p.y)!.distance, 0.4) }
+        XCTAssertGreaterThan(shape.stamps(brush: Brush.presets[2], pressure: 0.8).count, 40)
+    }
+}
+
+final class CameraTests: XCTestCase {
+    private func film() -> (AnimDocument, UUID) {
+        var d = AnimDocument.new(name: "C", width: 1000, height: 600, fps: 24)
+        d.layers[0].exposures[0].length = 48
+        var one = Camera(width: 500, height: 300), two = Camera(width: 500, height: 300)
+        one.motion.set(Pose(x: -100), at: 0)
+        two.motion.set(Pose(x: 200, scaleX: 4, scaleY: 4), at: 0)
+        d.camera = one
+        let extra = ExtraCamera(name: "Close-up", camera: two)
+        d.moreCameras = [extra]
+        return (d, extra.id)
+    }
+    func testCutsAndGlides() {
+        var (d, two) = film()
+        XCTAssertNil(d.liveCamera(at: 40)); XCTAssertEqual(d.viewPose(at: 40)!.x, -100)
+        d.cut(to: two, at: 12)
+        d.cut(to: nil, at: 24, glide: 9)
+        XCTAssertEqual(d.viewPose(at: 11)!.x, -100); XCTAssertEqual(d.viewPose(at: 12)!.x, 200)
+        XCTAssertEqual(d.viewPose(at: 28)!.x, 50, accuracy: 0.01, "half way"); XCTAssertEqual(d.viewPose(at: 28)!.scaleX, 2, accuracy: 0.01)
+        XCTAssertEqual(d.viewPose(at: 33)!.x, -100)
+        XCTAssertEqual(d.cameraSpans(nil), [FrameRange(first: 0, last: 11), FrameRange(first: 24, last: 47)]); XCTAssertEqual(d.cameraSpans(two), [FrameRange(first: 12, last: 23)])
+        XCTAssertEqual(d.cameraTravel(at: 12).x, 0, accuracy: 1e-9, "a cut is not movement")
+        XCTAssertNotEqual(d.cameraTravel(at: 28).x, 0)
+        d.cut(to: nil, at: 12)
+        XCTAssertNil(d.cameraCuts, "switching back leaves nothing to switch")
+    }
+    func testRemovingCameras() throws {
+        var (d, two) = film()
+        d.cut(to: two, at: 12)
+        var e = d
+        e.removeCamera(two)
+        XCTAssertNil(e.moreCameras); XCTAssertNil(e.cameraCuts); XCTAssertNotNil(e.camera)
+        d.cut(to: nil, at: 24)
+        d.removeCamera(nil)
+        XCTAssertEqual(d.camera?.motion.keys.first?.pose.x, 200, "the next camera takes over"); XCTAssertNil(d.liveCamera(at: 30))
+        d.removeCamera(nil)
+        XCTAssertNil(d.viewMatrix(at: 0))
+        let back = try JSONDecoder().decode(AnimDocument.self, from: JSONEncoder().encode(film().0))
+        XCTAssertEqual(back.moreCameras?.count, 1)
+    }
+}

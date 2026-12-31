@@ -226,7 +226,9 @@ struct Camera: Codable, Hashable {
 
     /// Maps the finished picture's pixels to canvas pixels. `scaleX` is the zoom.
     func matrix(at frame: Double, fps: Int, canvasWidth: Double, canvasHeight: Double) -> Affine {
-        let p = pose(at: frame, fps: fps)
+        matrix(for: pose(at: frame, fps: fps), canvasWidth: canvasWidth, canvasHeight: canvasHeight)
+    }
+    func matrix(for p: Pose, canvasWidth: Double, canvasHeight: Double) -> Affine {
         let r = p.rotation * .pi / 180, s = 1 / max(0.01, p.scaleX)
         let a = cos(r) * s, b = sin(r) * s
         let hw = Double(width) / 2, hh = Double(height) / 2

@@ -361,10 +361,11 @@ extension AnimDocument {
     }
     /// How far the view slides during one frame, in finished-picture pixels.
     func cameraTravel(at frame: Double) -> (x: Double, y: Double) {
-        guard let c = camera, c.motion.keys.count > 1 || c.shake > 0 else { return (0, 0) }
+        guard let c = camera else { return (0, 0) }
+        // Compared through the same camera, so a cut doesn't count as movement.
+        let held = Int(frame.rounded(.down))
         func middle(_ f: Double) -> (x: Double, y: Double)? {
-            let now = c.matrix(at: frame, fps: fps, canvasWidth: Double(width), canvasHeight: Double(height))
-            let then = c.matrix(at: f, fps: fps, canvasWidth: Double(width), canvasHeight: Double(height)).apply(Double(c.width) / 2, Double(c.height) / 2)
+            guard let now = viewMatrix(at: frame, held: held), let then = viewMatrix(at: f, held: held)?.apply(Double(c.width) / 2, Double(c.height) / 2) else { return nil }
             return now.inverted?.apply(then.x, then.y)
         }
         guard let a = middle(frame - 0.5), let b = middle(frame + 0.5) else { return (0, 0) }

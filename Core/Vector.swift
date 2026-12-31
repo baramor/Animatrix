@@ -503,7 +503,7 @@ enum SVG {
         }
         let w = doc.outputWidth, h = doc.outputHeight
         if background && !doc.transparentBackground { body = "<rect width=\"\(doc.width)\" height=\"\(doc.height)\" \(paint("fill", doc.background))/>\n" + body }
-        if let camera = doc.camera, let view = camera.matrix(at: Double(frame), fps: doc.fps, canvasWidth: Double(doc.width), canvasHeight: Double(doc.height)).inverted {
+        if let view = doc.viewMatrix(at: Double(frame))?.inverted {
             body = "<g transform=\"\(matrix(view))\">\n\(body)</g>\n"
         }
         return "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"\(w)\" height=\"\(h)\" viewBox=\"0 0 \(w) \(h)\">\n" + (defs.isEmpty ? "" : "<defs>\(defs)</defs>\n") + body + "</svg>\n"
