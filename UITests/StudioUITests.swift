@@ -136,11 +136,11 @@ final class StudioUITests: XCTestCase {
         let isShown = picker.waitForExistence(timeout: 90)
         sleep(4)
         shot("backup")
-        print("PICKER", app.buttons.allElementsBoundByIndex.prefix(40).map(\.label))
         XCTAssertTrue(isShown, "a place to keep the backup can be chosen")
         let move = app.buttons.matching(NSPredicate(format: "label IN {'Move', 'Save', 'Export'}")).firstMatch
-        if move.exists, move.isEnabled {
-            move.tap()
+        XCTAssertTrue(move.waitForExistence(timeout: 10))
+        do {
+            move.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             XCTAssertTrue(app.alerts["Backup"].waitForExistence(timeout: 30), "the app says it was saved")
             shot("backup_done")
         }
