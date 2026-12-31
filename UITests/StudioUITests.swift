@@ -24,6 +24,9 @@ final class StudioUITests: XCTestCase {
     private func openMenu(_ menu: String, _ choice: String) {
         let item = app.buttons[choice].firstMatch
         for _ in 0..<4 {
+            // The button is at the top of its panel, which may have scrolled.
+            at(0.77, 0.25).press(forDuration: 0.05, thenDragTo: at(0.77, 0.6))
+            sleep(1)
             app.buttons[menu].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             if item.waitForExistence(timeout: 4) { break }
         }
@@ -240,6 +243,8 @@ final class StudioUITests: XCTestCase {
     }
 
     func testMaskAndTools() {
+        at(0.77, 0.45).press(forDuration: 0.05, thenDragTo: at(0.77, 0.15))
+        sleep(1)
         app.buttons["Add Mask"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(app.buttons["Leave mask"].waitForExistence(timeout: 5), "strokes now go to the mask")
         app.buttons["Brushes"].firstMatch.tap()
