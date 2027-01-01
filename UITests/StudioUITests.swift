@@ -143,8 +143,12 @@ final class StudioUITests: XCTestCase {
             if n < 2 { app.buttons["Next drawing"].firstMatch.tap() }
         }
         app.buttons["Fill"].tap()
+        let choice = app.buttons["Fill, This Drawing"].firstMatch
+        XCTAssertTrue(choice.waitForExistence(timeout: 5))
+        choice.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(app.buttons["All Drawings"].waitForExistence(timeout: 5))
         app.buttons["All Drawings"].tap()
+        sleep(1)
         shot("fill_bar")
         at(0.445, 0.33).tap()
         let done = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Filled 3 drawings'")).firstMatch

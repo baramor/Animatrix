@@ -112,7 +112,10 @@ struct RootView: View {
                 return r.commitStroke(to: id, paint: m.currentPaint)
             }
             m.color = RGBA(hex: "E88A3C")!
+            let under = m.fillsUnder
+            m.fillsUnder = false
             m.fill(at: CGPoint(x: x, y: y))
+            m.fillsUnder = under
         }
         m.addLayer()
         m.go(to: 0)

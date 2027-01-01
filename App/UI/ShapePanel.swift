@@ -167,7 +167,7 @@ struct VectorBar: View {
                 }
                 done { model.deselectShapes() }
             }
-        } else if model.shapeDraft != nil && !model.isPlaying && model.selection == nil {
+        } else if model.shapeDraft != nil && model.tool != .fill && !model.isPlaying && model.selection == nil {
             bar { Button("Edit Shape", systemImage: "point.topleft.down.to.point.bottomright.curvepath") { model.editDrawnShape() }.font(.subheadline).padding(.horizontal, 12).frame(height: 40) }
         }
     }
