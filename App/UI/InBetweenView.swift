@@ -74,7 +74,7 @@ struct InBetweenView: View {
     // MARK: Preview
 
     private var preview: some View {
-        let area = pages?.area ?? (0, 0, model.document.width, model.document.height)
+        let area: (x: Int, y: Int, w: Int, h: Int) = pages?.area ?? (x: 0, y: 0, w: model.document.width, h: model.document.height)
         return GeometryReader { g in
             let k = min(g.size.width / CGFloat(area.w), g.size.height / CGFloat(area.h)), size = CGSize(width: CGFloat(area.w) * k, height: CGFloat(area.h) * k)
             ZStack {
