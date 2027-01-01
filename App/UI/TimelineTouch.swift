@@ -1,13 +1,6 @@
 import SwiftUI
 import UIKit
 
-func trace(_ text: @autoclosure () -> String) {
-    #if DEBUG
-    let line = Data((String(format: "%.2f ", Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1000)) + text() + "\n").utf8), url = URL(fileURLWithPath: "/tmp/animatrix-trace.txt")
-    if let f = try? FileHandle(forWritingTo: url) { f.seekToEndOfFile(); f.write(line); try? f.close() } else { try? line.write(to: url) }
-    #endif
-}
-
 /// Hold to pick something up on the timeline. Drag to move it, or let go without moving for its menu.
 struct HoldToMove: ViewModifier {
     let model: StudioModel
@@ -63,13 +56,11 @@ struct HoldToCarry: ViewModifier {
                 .updating($isHeld) { value, held, _ in if case .second(true, _) = value { held = true } }
                 .onChanged { value in
                     guard case .second(true, let drag?) = value else { return }
-                    trace("hold drag \(drag.translation.width)")
                     if abs(drag.translation.width) > 8 { hasMoved = true }
                     model.timelineTouch?.carry(from: drag.startLocation.x, to: drag.location.x)
                 })
             // Watching the hold itself also catches a finger lifted without moving.
             .onChange(of: isHeld) { _, held in
-                trace("held \(held) moved \(hasMoved)")
                 if held {
                     model.stop()
                     model.isTimelineBusy = true
@@ -199,6 +190,8 @@ struct TimelineScrubber: UIViewRepresentable {
         var lanes: [TimelineTracks.Lane] = []
         private enum Use { case scrub, pick(from: CGPoint, before: Set<UUID>), carry(from: CGFloat) }
         private var use = Use.scrub
+        /// Where the finger came down, which is a little before the swipe is noticed.
+        private var down = CGPoint.zero
         /// The finger of a drawing held by `HoldToCarry`, across the screen, and where on the timeline it set off.
         private var held: (x: CGFloat, from: CGFloat)?
         /// A drawing hears every touch first, for taps and holds. That mustn't rule out a swipe that starts on it;
@@ -239,11 +232,10 @@ struct TimelineScrubber: UIViewRepresentable {
         }
 
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            trace("touch on \(type(of: touch.view)) at \(touch.location(in: scroll)) others \(touch.gestureRecognizers?.map { "\(type(of: $0)) \($0.state.rawValue)" } ?? [])")
+            if pan.numberOfTouches == 0 { down = touch.location(in: scroll) }
             return true
         }
         override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
-            trace("begin? \(g === pan) busy \(model.isTimelineBusy) at \(pan.location(in: scroll)) v \(pan.velocity(in: scroll))")
             guard g === pan, let scroll, !model.isTimelineBusy else { return false }
             let p = pan.location(in: scroll), v = pan.velocity(in: scroll)
             guard p.x - scroll.contentOffset.x > TimelineTracks.names else { return false }
@@ -252,14 +244,12 @@ struct TimelineScrubber: UIViewRepresentable {
         }
 
         @objc private func panned() {
-            defer { trace("pan \(pan.state.rawValue) use \(use) lanes \(lanes.count) picked \(model.pickedCount) by \(model.carriedBy)") }
             switch pan.state {
             case .began:
                 model.stop()
                 use = .scrub
                 if let scroll, model.picksDrawings {
-                    // Where the finger came down, not where the swipe was noticed.
-                    let p = pan.location(in: scroll), t = pan.translation(in: scroll), from = CGPoint(x: p.x - t.x, y: p.y - t.y)
+                    let from = down
                     if from.y - scroll.contentOffset.y >= TimelineTracks.ruler {
                         if let id = drawings(in: CGRect(origin: from, size: .zero)).first, model.pickedDrawings.contains(id) {
                             use = .carry(from: from.x)

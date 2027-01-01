@@ -112,7 +112,6 @@ jobs:
           grep -E 'Test Case|error|XCTAssert|TEST ' uitest.txt || true
           [ $ok = 0 ] || grep -E '^ +t = ' uitest.txt | grep -B25 -m3 'Failed' || true
           cp /tmp/animatrix-shots/*.png shots/ || true
-          sed 's/^/TRACE /' /tmp/animatrix-trace.txt 2>/dev/null || true
           # The log copy lets the result be checked without downloading it.
           for f in shots/*.png; do
             name=$(basename "$f" .png)
