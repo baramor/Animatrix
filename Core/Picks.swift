@@ -67,22 +67,26 @@ extension AnimLayer {
         for (i, d) in zip(spots, drawings.reversed()) { exposures[i].drawing = d }
     }
 
-    /// Puts a run of drawings in after the one at `frame`, or right there on empty time, pushing later ones along.
-    /// Starts inside `run` count from 0. Returns the frame it landed on.
-    @discardableResult
-    mutating func insertRun(_ run: [Exposure], at frame: Int) -> Int {
-        guard let end = run.map(\.end).max() else { return frame }
-        let start = exposure(at: frame)?.end ?? max(0, frame)
+    /// Puts a run of drawings in at a frame found with `opening`, pushing later ones along. Starts inside `run` count from 0.
+    mutating func insertRun(_ run: [Exposure], at start: Int) {
+        guard let end = run.map(\.end).max() else { return }
         if let next = exposures.first(where: { $0.start >= start }), next.start < start + end {
             let push = start + end - next.start
             for i in exposures.indices where exposures[i].start >= start { exposures[i].start += push }
         }
         exposures = (exposures + run.map { e -> Exposure in var e = e; e.start += start; return e }).sorted { $0.start < $1.start }
-        return start
     }
 }
 
 extension AnimDocument {
+    /// First frame after the drawings at `frame` where nothing on these layers is in the middle of being held.
+    func opening(at frame: Int, in layers: [Int]) -> Int {
+        let all = layers.map { self.layers[$0] }
+        var at = all.compactMap { $0.exposure(at: frame)?.end }.max() ?? max(0, frame)
+        while let end = all.compactMap({ l in l.exposure(at: at).flatMap { $0.start < at ? $0.end : nil } }).max() { at = end }
+        return at
+    }
+
     /// Drawings that can be picked: not on a locked layer, and not colors, which follow their lines.
     func canPick(_ layer: AnimLayer) -> Bool { !isLocked(layer) && layer.colors == nil }
 

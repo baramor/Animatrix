@@ -235,7 +235,7 @@ enum SelfTest {
             let art = color == red ? square(100, 100, 100, red) : square(150, 150, 100, blue)
             let id = UUID()
             r.paintArt(art, into: id)
-            m.editActive("Square") { _ = $0.addDrawing(id, at: 0, length: 4) }
+            m.editActive("Square") { $0.exposures = [Exposure(drawing: id, start: 0, length: 4)] }
         }
         let second = m.activeLayerID
         m.addLayer()

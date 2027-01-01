@@ -175,8 +175,7 @@ extension StudioModel {
         }
         guard !jobs.isEmpty else { show("The layers these came from are gone."); return }
         // They all go in at the same frame, so they stay in step.
-        var at = currentFrame
-        while let later = jobs.compactMap({ document.layers[$0.layer].exposure(at: at)?.end }).max() { at = later }
+        let at = document.opening(at: currentFrame, in: jobs.map(\.layer))
         smoothly {
             edit("Paste Drawings") { d in
                 for j in jobs {

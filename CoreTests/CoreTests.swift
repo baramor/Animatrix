@@ -1778,7 +1778,12 @@ final class PicksTests: XCTestCase {
     func testPastingARun() {
         var l = layer([(0, 4), (6, 8)])
         let was = l, run = layer([(0, 2), (3, 5)]).exposures
-        XCTAssertEqual(l.insertRun(run, at: 1), 4)
+        var d = AnimDocument.new(name: "a", width: 10, height: 10, fps: 24)
+        d.layers = [l, layer([(0, 3), (3, 7), (7, 9)])]
+        XCTAssertEqual(d.opening(at: 1, in: [0]), 4)
+        XCTAssertEqual(d.opening(at: 1, in: [0, 1]), 9, "no layer is cut in two")
+        XCTAssertEqual(d.opening(at: 5, in: [0]), 5)
+        l.insertRun(run, at: 4)
         XCTAssertEqual(read(l, was), ["0:0-4", "?:4-6", "?:7-9", "1:9-11"])
     }
 }
