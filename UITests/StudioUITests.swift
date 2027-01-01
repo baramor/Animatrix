@@ -644,6 +644,36 @@ final class StudioUITests: XCTestCase {
         shot("picking_done")
     }
 
+    func testSwipeMatrix() {
+        let all = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Drawing at frame '"))
+        XCTAssertTrue(all.firstMatch.waitForExistence(timeout: 10))
+        func row() -> [XCUIElement] {
+            let found = all.allElementsBoundByIndex, low = found.map(\.frame.midY).max() ?? 0
+            return found.filter { abs($0.frame.midY - low) < 8 }.sorted { $0.frame.minX < $1.frame.minX }
+        }
+        func note(_ t: String) {
+            let u = URL(fileURLWithPath: "/tmp/animatrix-trace.txt")
+            if let f = try? FileHandle(forWritingTo: u) { f.seekToEndOfFile(); f.write(Data("== \(t)\n".utf8)); try? f.close() } else { try? Data("== \(t)\n".utf8).write(to: u) }
+        }
+        func swipe(_ c: XCUICoordinate, _ name: String) {
+            note(name + " plain")
+            c.press(forDuration: 0.02, thenDragTo: c.withOffset(CGVector(dx: 90, dy: 0)))
+            sleep(1)
+            note(name + " held end")
+            c.press(forDuration: 0.02, thenDragTo: c.withOffset(CGVector(dx: 90, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.3)
+            sleep(1)
+        }
+        let mid = CGVector(dx: 0.5, dy: 0.5)
+        swipe(at(0.6, 0.88), "normal empty")
+        swipe(row()[3].coordinate(withNormalizedOffset: mid), "normal block")
+        app.buttons["Select drawings"].firstMatch.tap()
+        swipe(at(0.6, 0.88), "pick empty")
+        swipe(row()[3].coordinate(withNormalizedOffset: mid), "pick block")
+        row()[1].tap()
+        swipe(row()[1].coordinate(withNormalizedOffset: mid), "picked block")
+        shot("matrix")
+    }
+
     /// Two layers become a group with its own row, keys, effects and rig.
     func testLayerGroups() {
         app.buttons["Group layers"].firstMatch.tap()

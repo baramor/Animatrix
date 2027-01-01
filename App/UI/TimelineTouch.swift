@@ -233,6 +233,10 @@ struct TimelineScrubber: UIViewRepresentable {
             pan.view?.removeGestureRecognizer(pan)
         }
 
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            trace("touch on \(type(of: touch.view)) at \(touch.location(in: scroll)) others \(touch.gestureRecognizers?.map { "\(type(of: $0)) \($0.state.rawValue)" } ?? [])")
+            return true
+        }
         override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
             trace("begin? \(g === pan) busy \(model.isTimelineBusy) at \(pan.location(in: scroll)) v \(pan.velocity(in: scroll))")
             guard g === pan, let scroll, !model.isTimelineBusy else { return false }
