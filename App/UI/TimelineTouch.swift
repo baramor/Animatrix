@@ -201,7 +201,12 @@ struct TimelineScrubber: UIViewRepresentable {
         private var use = Use.scrub
         /// The finger of a drawing held by `HoldToCarry`, across the screen, and where on the timeline it set off.
         private var held: (x: CGFloat, from: CGFloat)?
-        private let pan = UIPanGestureRecognizer()
+        /// A drawing hears every touch first, for taps and holds. That mustn't rule out a swipe that starts on it;
+        /// once something is really held, `isTimelineBusy` does.
+        private final class Swipe: UIPanGestureRecognizer {
+            override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
+        }
+        private let pan = Swipe()
         private weak var scroll: UIScrollView?
         private var link: CADisplayLink?
 
