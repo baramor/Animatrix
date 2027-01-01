@@ -39,10 +39,14 @@ struct InBetweenView: View {
                 if let problem = model.inBetweenProblem {
                     Form { Section { Label(problem, systemImage: "info.circle") } }
                 } else {
-                    VStack(spacing: 0) {
-                        preview.padding(.horizontal, 16).padding(.top, 8)
-                        player.padding(.horizontal, 16).padding(.vertical, 8)
-                        settings
+                    GeometryReader { g in
+                        // Settings go beside the picture, or under it when the iPad is upright.
+                        let isWide = g.size.width > g.size.height
+                        let layout = isWide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+                        layout {
+                            VStack(spacing: 10) { preview; player }.padding(16)
+                            settings.frame(width: isWide ? 340 : nil, height: isWide ? nil : 270)
+                        }
                     }
                 }
             }
@@ -60,8 +64,6 @@ struct InBetweenView: View {
                 }
             }
         }
-        .presentationDetents([.large])
-        .interactiveDismissDisabled(!guides.isEmpty)
         .onAppear {
             // On a hold, match the pace new drawings are made at.
             if hold > 2 { count = min(12, max(1, hold / max(1, model.newDrawingLength) - 1)) }
@@ -168,7 +170,6 @@ struct InBetweenView: View {
                 Text(inHold ? "Nothing later in the film moves. This drawing's \(hold) frames are shared out." : "Later drawings on this layer move along by \(count * model.newDrawingLength) frames.")
             }
         }
-        .frame(height: 250)
     }
 
     // MARK: Working it out

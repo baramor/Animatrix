@@ -96,7 +96,7 @@ struct TimelinePanel: View {
             .pickerStyle(.menu)
         } label: { menuIcon("ellipsis") }
         .accessibilityLabel("Drawing options")
-        .sheet(isPresented: $showsInBetweens) { InBetweenView(model: model) }
+        .fullScreenCover(isPresented: $showsInBetweens) { InBetweenView(model: model).preferredColorScheme(.dark) }
         .background { Color.clear.sheet(isPresented: $showsCarry) { CarryView(model: model) } }
     }
 

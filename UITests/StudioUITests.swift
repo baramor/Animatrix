@@ -430,11 +430,15 @@ final class StudioUITests: XCTestCase {
         let preview = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'In-between preview'")).firstMatch
         XCTAssertTrue(preview.waitForExistence(timeout: 10), "the preview shows")
         sleep(6)
+        var steps = Set<String>()
+        for _ in 0..<12 { steps.insert(app.sliders["Preview step"].value as? String ?? ""); usleep(170_000) }
+        XCTAssertGreaterThan(steps.count, 1, "the preview plays: \(steps)")
         preview.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.6)).press(forDuration: 0.1, thenDragTo: preview.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.4)))
         XCTAssertTrue(app.buttons["Clear Arrows"].waitForExistence(timeout: 5), "dragging leaves an arrow")
         sleep(6)
         shot("inbetween_arrow")
         app.buttons["Clear Arrows"].tap()
+        app.buttons["Pause preview"].tap()
         sleep(3)
         shot("inbetween_sheet")
         app.buttons["Make"].firstMatch.tap()
