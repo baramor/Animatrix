@@ -42,13 +42,6 @@ extension StudioModel {
 
     func editGroup(_ id: UUID, _ name: String, _ change: (inout LayerGroup) -> Void) { edit(name) { $0.editGroup(id, change) } }
 
-    /// Opening and closing is how the list looks, not a change to the film, so it isn't an undo step.
-    func toggleOpen(_ id: UUID) {
-        var next = document
-        next.editGroup(id) { $0.isOpen.toggle() }
-        smoothly { document = next }
-    }
-
     func put(_ layer: UUID, in group: UUID?) { smoothly { edit(group == nil ? "Take Out of Group" : "Move to Group") { $0.put(layer, in: group) } } }
 
     func moveGroup(_ id: UUID, by step: Int) { smoothly { edit("Move Group") { $0.moveGroup(id, by: step) } } }

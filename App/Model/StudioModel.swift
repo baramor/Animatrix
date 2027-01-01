@@ -170,7 +170,7 @@ final class StudioModel {
     private(set) var thumbnails: [UUID: UIImage] = [:]
     private(set) var notice: String?
     private(set) var saveState = SaveState.saved
-    private(set) var hasCopiedDrawing = false
+    var hasCopiedDrawing = false
     var zoomPercent = 100
 
     enum SaveState { case saved, waiting, saving, failed }
@@ -1148,6 +1148,13 @@ final class StudioModel {
     func deleteLayer(_ id: UUID) {
         guard document.layers.count > 1 else { show("A film needs at least one layer."); return }
         edit("Delete Layer") { $0.layers.removeAll { $0.id == id } }
+    }
+
+    /// Opening and closing is how the list looks, not a change to the film, so it isn't an undo step.
+    func toggleOpen(_ id: UUID) {
+        var next = document
+        next.editGroup(id) { $0.isOpen.toggle() }
+        smoothly { document = next }
     }
 
     /// Moves a layer up (+1) or down (-1) in the stack.
