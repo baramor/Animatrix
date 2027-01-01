@@ -410,7 +410,7 @@ struct LayersPanel: View {
                     gathering = nil
                     model.makeGroup(g)
                 } label: {
-                    Label(g.count < 2 ? "Group" : "Group \(g.count) Layers", systemImage: "folder").fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 40)
+                    Label("Group", systemImage: "folder").fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 40)
                         .foregroundStyle(g.isEmpty ? Theme.dim : Theme.onAccent).background(g.isEmpty ? Theme.raised : Theme.accent, in: RoundedRectangle(cornerRadius: 9))
                 }
                 .disabled(g.isEmpty)

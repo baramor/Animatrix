@@ -139,7 +139,7 @@ struct RigPanel: View {
             }
             Button("Delete Bone", role: .destructive) { model.deleteBone() }
         }
-        if let layer = model.activeLayer, !rig.bones.isEmpty {
+        if model.activeGroupID == nil, let layer = model.activeLayer, !rig.bones.isEmpty {
             Theme.line.frame(height: 1)
             Menu("Bones That Move This Layer: \(layer.rigBones.map { "\($0.count)" } ?? "All")") {
                 Button("All Bones") { model.setLayerBones([]) }
