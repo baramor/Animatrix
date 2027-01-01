@@ -1,59 +1,6 @@
 import PhotosUI
 import SwiftUI
 
-/// How many in-betweens to draw, and how they move.
-struct InBetweenView: View {
-    let model: StudioModel
-    @Environment(\.dismiss) private var dismiss
-    @State private var count = 3
-    @State private var timing = InBetweenView.timings[0].name
-    /// The ones that make sense for separate drawings.
-    private static let timings = Array(Ease.presets.prefix(4))
-    @State private var fits = true
-
-    private var hold: Int { model.activeExposure?.length ?? 1 }
-    private var ease: Ease { Ease.presets.first { $0.name == timing }?.ease ?? .linear }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                if let problem = model.inBetweenProblem {
-                    Section { Label(problem, systemImage: "info.circle") }
-                } else {
-                    Section {
-                        Stepper("In-betweens: \(count)", value: $count, in: 1...12).monospacedDigit()
-                        Picker("Timing", selection: $timing) { ForEach(Self.timings, id: \.name) { Text($0.name).tag($0.name) } }
-                        Toggle("Fit inside this drawing's hold", isOn: Binding { fits && hold > count } set: { fits = $0 }).disabled(hold <= count)
-                    } footer: {
-                        Text(fits && hold > count ? "Nothing later in the film moves." : "Later drawings on this layer move along by \(count * model.newDrawingLength) frames.")
-                    }
-                    Section {} footer: {
-                        Text("Bends this drawing into the next one. It works best when the two are fairly alike. Something that turns around or appears from nowhere needs a drawing of yours in between.")
-                    }
-                }
-            }
-            .navigationTitle("In-Betweens")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Make") {
-                        let (n, e, f) = (count, ease, fits && hold > count)
-                        dismiss()
-                        model.makeInBetweens(n, ease: e, inHold: f)
-                    }
-                    .disabled(model.inBetweenProblem != nil)
-                }
-            }
-        }
-        .presentationDetents([.medium, .large])
-        .onAppear {
-            // On a hold, match the pace new drawings are made at.
-            if hold > 2 { count = min(12, max(1, hold / max(1, model.newDrawingLength) - 1)) }
-        }
-    }
-}
-
 /// Tracing settings with a live preview.
 struct TraceView: View {
     let model: StudioModel

@@ -63,33 +63,89 @@ struct InBetween {
         var parts: [Part]
     }
 
+    /// A spot on the first drawing and where it belongs on the second, set by hand.
+    struct Guide: Equatable, Sendable { var from: P, to: P; static func == (a: Guide, b: Guide) -> Bool { a.from == b.from && a.to == b.to } }
+
     let shrink: Int
+    /// Only the part of the page with drawing on it is looked at, which shows thin lines better.
+    private let page: (w: Int, h: Int), corner: (x: Int, y: Int)
     private let a: Side, b: Side
     private var forward: [Mesh] = [], backward: [Mesh] = []
     private var onlyA: Set<Int> = [], onlyB: Set<Int> = []
+    /// How far things travel from one drawing to the next, in pixels. A few stray corners don't count.
+    var travel: Double {
+        let all = forward.flatMap { m in zip(m.points, m.goals).map { hypot($0.x - $1.x, $0.y - $1.y) } }.sorted()
+        return all.isEmpty ? 0 : all[all.count * 19 / 20] * Double(shrink)
+    }
+
     /// Things found in both drawings.
     var pairCount: Int { forward.count }
 
     /// Returns nil if either drawing is empty or `isCancelled` says to stop.
-    init?(from first: Bitmap, to second: Bitmap, isCancelled: () -> Bool = { false }) {
+    init?(from first: Bitmap, to second: Bitmap, guides: [Guide] = [], wide: Bool = false, isCancelled: () -> Bool = { false }) {
         guard first.width == second.width, first.height == second.height else { return nil }
+        page = (first.width, first.height)
+        guard let box = Self.room(first, second) else { return nil }
+        corner = (box.x, box.y)
+        let first = Self.cut(first, box), second = Self.cut(second, box)
         shrink = max(1, (max(first.width, first.height) + 319) / 320)
         a = Self.side(first, shrink)
         b = Self.side(second, shrink)
         guard !a.parts.isEmpty, !b.parts.isEmpty else { return nil }
-        let pairs = Self.pairs(a.parts, b.parts, size: Double(max(a.small.width, a.small.height)))
+        let k = Double(shrink), pins = guides.map { g in Guide(from: ((g.from.x - Double(box.x)) / k, (g.from.y - Double(box.y)) / k), to: ((g.to.x - Double(box.x)) / k, (g.to.y - Double(box.y)) / k)) }
+        // Things joined by hand belong together, whatever they look like.
+        var joined: [Int: Int] = [:]
+        for g in pins {
+            if let i = Self.part(a, at: g.from), let j = Self.part(b, at: g.to), joined[i] == nil, !joined.values.contains(j) { joined[i] = j }
+        }
+        let pairs = Self.pairs(a.parts, b.parts, size: Double(max(a.small.width, a.small.height)), joined: joined)
         onlyA = Set(a.parts.map(\.label)).subtracting(pairs.map { a.parts[$0.0].label })
         onlyB = Set(b.parts.map(\.label)).subtracting(pairs.map { b.parts[$0.1].label })
         for (i, j) in pairs {
             if isCancelled() { return nil }
             let fit = Self.align(a, a.parts[i], b, b.parts[j])
-            forward.append(Self.bend(a, a.parts[i], b, b.parts[j], fit))
+            let mine = pins.filter { Self.part(a, at: $0.from) == i }
+            forward.append(Self.bend(a, a.parts[i], b, b.parts[j], fit, mine, wide))
             if isCancelled() { return nil }
-            backward.append(Self.bend(b, b.parts[j], a, a.parts[i], fit.reversed))
+            backward.append(Self.bend(b, b.parts[j], a, a.parts[i], fit.reversed, mine.map { Guide(from: $0.to, to: $0.from) }, wide))
         }
     }
 
     // MARK: Finding things
+
+    /// The part of the page that holds both drawings, with space around it to swing in.
+    static func room(_ a: Bitmap, _ b: Bitmap) -> (x: Int, y: Int, w: Int, h: Int)? {
+        let w = a.width, h = a.height
+        var x0 = w, y0 = h, x1 = -1, y1 = -1
+        for m in [a, b] {
+            m.px.withUnsafeBufferPointer { px in
+                for y in 0..<h { for x in 0..<w where px[(y * w + x) * 4 + 3] > 10 { x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = max(y1, y) } }
+            }
+        }
+        guard x1 >= x0 else { return nil }
+        let pad = max(x1 - x0, y1 - y0) / 4 + 24
+        x0 = max(0, x0 - pad); y0 = max(0, y0 - pad); x1 = min(w, x1 + pad + 1); y1 = min(h, y1 + pad + 1)
+        return (x0, y0, x1 - x0, y1 - y0)
+    }
+
+    static func cut(_ m: Bitmap, _ r: (x: Int, y: Int, w: Int, h: Int)) -> Bitmap {
+        if r.w == m.width && r.h == m.height { return m }
+        var out = Bitmap(width: r.w, height: r.h)
+        for y in 0..<r.h { let s = ((y + r.y) * m.width + r.x) * 4; out.px.replaceSubrange(y * r.w * 4..<(y + 1) * r.w * 4, with: m.px[s..<s + r.w * 4]) }
+        return out
+    }
+
+    /// The thing at a spot, or the nearest one if the spot is beside it.
+    private static func part(_ s: Side, at p: P) -> Int? {
+        let w = s.small.width, h = s.small.height, x = Int(p.x), y = Int(p.y)
+        for r in 0..<40 {
+            for j in max(0, y - r)...max(0, min(h - 1, y + r)) { for i in max(0, x - r)...max(0, min(w - 1, x + r)) where j < h && i < w && (abs(j - y) == r || abs(i - x) == r) {
+                let l = Int(s.labels[j * w + i])
+                if l >= 0, let n = s.parts.firstIndex(where: { $0.label == l }) { return n }
+            } }
+        }
+        return nil
+    }
 
     private static func side(_ full: Bitmap, _ k: Int) -> Side {
         let small = full.shrunk(by: k), w = small.width, h = small.height
@@ -146,7 +202,7 @@ struct InBetween {
         return Side(full: full, small: small, soft: small.blurred(4).blurred(4), labels: labels, parts: parts.filter { $0.area > 0.5 })
     }
 
-    private static func pairs(_ a: [Part], _ b: [Part], size: Double) -> [(Int, Int)] {
+    private static func pairs(_ a: [Part], _ b: [Part], size: Double, joined: [Int: Int] = [:]) -> [(Int, Int)] {
         var all: [(cost: Double, i: Int, j: Int)] = []
         for i in a.indices {
             for j in b.indices {
@@ -156,7 +212,7 @@ struct InBetween {
                 all.append((away * 1.5 + abs(log(p.area / q.area)) * 0.6 + shade, i, j))
             }
         }
-        var usedA = Set<Int>(), usedB = Set<Int>(), out: [(Int, Int)] = []
+        var usedA = Set(joined.keys), usedB = Set(joined.values), out = joined.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
         for m in all.sorted(by: { $0.cost < $1.cost }) where !usedA.contains(m.i) && !usedB.contains(m.j) {
             // With only one thing in each drawing there is no doubt.
             guard m.cost < 1.9 || (a.count == 1 && b.count == 1) else { break }
@@ -237,7 +293,7 @@ struct InBetween {
 
     // MARK: Bending
 
-    private static func bend(_ a: Side, _ p: Part, _ b: Side, _ q: Part, _ fit: Fit) -> Mesh {
+    private static func bend(_ a: Side, _ p: Part, _ b: Side, _ q: Part, _ fit: Fit, _ guides: [Guide], _ wide: Bool) -> Mesh {
         let w = a.small.width, h = a.small.height
         let cell = min(max(Double(max(p.x1 - p.x0, p.y1 - p.y0) + 1) / 22, 5), 14)
         let columns = Int((Double(p.x1 - p.x0 + 1) / cell).rounded(.up)) + 2, rows = Int((Double(p.y1 - p.y0 + 1) / cell).rounded(.up)) + 2
@@ -295,6 +351,25 @@ struct InBetween {
                 for (d, v) in patches[i] { sum += gap(v, color(bp.baseAddress!, bl.baseAddress!, w, h, Int32(q.label), g.x + c * d.x - s * d.y, g.y + s * d.x + c * d.y)) }
                 return sum / Double(patches[i].count)
             }
+            // Spots joined by hand hold their corner of the grid in place.
+            var pins: [(ids: [(Int, Double)], to: P)] = []
+            for g in guides {
+                var best: (away: Double, c: Int)?
+                for (c, n) in cells.enumerated() {
+                    let u = points[n.0], v = points[n.2], away = hypot(max(u.x - g.from.x, 0, g.from.x - v.x), max(u.y - g.from.y, 0, g.from.y - v.y))
+                    if away < best?.away ?? .infinity { best = (away, c) }
+                }
+                guard let best else { continue }
+                let n = cells[best.c], u = points[n.0], s = min(max((g.from.x - u.x) / cell, 0), 1), t = min(max((g.from.y - u.y) / cell, 0), 1)
+                pins.append(([(n.0, (1 - s) * (1 - t)), (n.1, s * (1 - t)), (n.2, s * t), (n.3, (1 - s) * t)], g.to))
+            }
+            func hold() {
+                for p in pins {
+                    var x = p.to.x, y = p.to.y
+                    for (i, v) in p.ids { x -= goals[i].x * v; y -= goals[i].y * v }
+                    for (i, _) in p.ids { goals[i].x += x; goals[i].y += y }
+                }
+            }
             func settle(_ rounds: Int, from start: Double) {
                 for round in 0..<rounds {
                     let left = start * (1 - Double(round) / Double(rounds))
@@ -325,10 +400,122 @@ struct InBetween {
                         goals[i] = (g.x + at.x, g.y + at.y)
                     }
                     // Then let every square pull itself back into shape, loosely at the end.
-                    for _ in 0..<(2 + Int(14 * left)) { relax(points, &goals, &turns, cells, fit.scale) }
+                    for _ in 0..<(2 + Int(14 * left)) { hold(); relax(points, &goals, &turns, cells, fit.scale) }
+                    hold()
                 }
             }
-            settle(26, from: 1)
+            if !pins.isEmpty {
+                // Let the grid follow the pulled spots before looking at the picture.
+                for _ in 0..<400 { hold(); relax(points, &goals, &turns, cells, fit.scale) }
+                hold()
+            }
+            settle(26, from: pins.isEmpty ? 1 : 0.7)
+
+            // Something may have moved further than that. Take a piece that doesn't fit, try it everywhere
+            // at every angle, favoring spots nothing else has landed on, and see how much goes with it.
+            var beside = [Set<Int>](repeating: [], count: points.count)
+            for c in cells { for i in [c.0, c.1, c.2, c.3] { for j in [c.0, c.1, c.2, c.3] where i != j { beside[i].insert(j) } } }
+            let heavy = soft.map { $0.reduce(0.0) { $0 + Double($1.1.w) } }
+            let usual = max(1, heavy.filter { $0 > 0 }.reduce(0, +) / Double(max(1, heavy.filter { $0 > 0 }.count)))
+            let pinned = Set(pins.flatMap { $0.ids.map(\.0) })
+            for _ in 0..<5 where wide && points.count > 12 {
+                // What of the second drawing is still missing.
+                var cover = Bitmap(width: w, height: h)
+                for q in cells {
+                    let u = points[q.0], g = (goals[q.0], goals[q.1], goals[q.2], goals[q.3])
+                    for y in max(0, Int(u.y))..<min(h, Int(u.y + cell) + 1) { for x in max(0, Int(u.x))..<min(w, Int(u.x + cell) + 1) where al[y * w + x] == Int32(p.label) && ap[(y * w + x) * 4 + 3] > 20 {
+                        let s = (Double(x) + 0.5 - u.x) / cell, t = (Double(y) + 0.5 - u.y) / cell
+                        if s < 0 || t < 0 || s >= 1 || t >= 1 { continue }
+                        let gx = (g.0.x * (1 - s) + g.1.x * s) * (1 - t) + (g.3.x * (1 - s) + g.2.x * s) * t, gy = (g.0.y * (1 - s) + g.1.y * s) * (1 - t) + (g.3.y * (1 - s) + g.2.y * s) * t
+                        let i = Int(gx), j = Int(gy)
+                        if i >= 0 && j >= 0 && i < w && j < h { let d = (j * w + i) * 4 + 3; cover.px[d] = max(cover.px[d], ap[(y * w + x) * 4 + 3]) }
+                    } }
+                }
+                cover = cover.blurred(4).blurred(4)
+                var missing = [Float](repeating: 0, count: w * h)
+                for i in 0..<w * h where bl[i] == Int32(q.label) { missing[i] = max(0, Float(b.soft.px[i * 4 + 3]) - Float(cover.px[i * 4 + 3])) }
+                func lacking(_ x: Double, _ y: Double) -> Double {
+                    let i = Int(x), j = Int(y)
+                    return x >= 0 && y >= 0 && i < w && j < h ? Double(missing[j * w + i]) : 0
+                }
+                let now = points.indices.map { heavy[$0] > 0 ? roughMismatch($0, goals[$0], turns[$0]) : 0 }
+                var seeds: [Int] = []
+                for i in points.indices.sorted(by: { now[$0] > now[$1] }) where now[i] > 30 * heavy[i] && heavy[i] > usual * 0.3 {
+                    if seeds.allSatisfy({ hypot(points[$0].x - points[i].x, points[$0].y - points[i].y) > cell * 1.8 }) { seeds.append(i) }
+                    if seeds.count == 10 { break }
+                }
+                var best: (gain: Double, turn: Double, ids: Set<Int>, place: (P) -> P)?
+                let reachAll = 0.5 * Double(max(p.x1 - p.x0, p.y1 - p.y0))
+                b.soft.px.withUnsafeBufferPointer { sp in a.soft.px.withUnsafeBufferPointer { ss in
+                    for seed in seeds {
+                        let o = points[seed], r = cell * 2.4
+                        var bits: [(P, SIMD4<Float>, Double)] = []
+                        for dy in stride(from: -r, through: r, by: r / 6) { for dx in stride(from: -r, through: r, by: r / 6) where dx * dx + dy * dy <= r * r {
+                            let v = color(ss.baseAddress!, al.baseAddress!, w, h, Int32(p.label), o.x + dx, o.y + dy)
+                            if v.w > 8 { bits.append(((dx, dy), v, Double(v.w))) }
+                        } }
+                        let all = bits.reduce(0.0) { $0 + $1.2 }
+                        guard bits.count > 6 else { continue }
+                        let few = bits.enumerated().filter { $0.offset % 3 == 0 }.map(\.element), fewAll = few.reduce(0.0) { $0 + $1.2 }
+                        func score(_ turn: Double, _ x: Double, _ y: Double, quick: Bool = false) -> Double {
+                            let c = cos(turn) * fit.scale, s = sin(turn) * fit.scale
+                            var sum = 0.0
+                            for (d, v, k) in quick ? few : bits {
+                                let gx = x + c * d.x - s * d.y, gy = y + s * d.x + c * d.y
+                                sum += k * (gap(v, color(sp.baseAddress!, bl.baseAddress!, w, h, Int32(q.label), gx, gy)) - 0.8 * lacking(gx, gy))
+                            }
+                            return sum / (quick ? fewAll : all) + 10 * abs(turn - fit.turn) / .pi
+                        }
+                        let g = goals[seed]
+                        var tries: [(Double, Double, Double, Double)] = []
+                        for k in -9...9 {
+                            let turn = fit.turn + Double(k) * .pi / 12, hop = cell * 0.8
+                            var top = (Double.infinity, 0.0, 0.0, 0.0)
+                            for dy in stride(from: -reachAll, through: reachAll, by: hop) { for dx in stride(from: -reachAll, through: reachAll, by: hop) where dx * dx + dy * dy <= reachAll * reachAll {
+                                let c = score(turn, g.x + dx, g.y + dy, quick: true) + 8 * hypot(dx, dy) / reachAll
+                                if c < top.0 { top = (c, turn, g.x + dx, g.y + dy) }
+                            } }
+                            tries.append(top)
+                        }
+                        for var t in tries.sorted(by: { $0.0 < $1.0 }).prefix(3) {
+                            var hop = cell * 0.35, angle = Double.pi / 26
+                            t.0 = score(t.1, t.2, t.3)
+                            for _ in 0..<5 {
+                                for (da, dx, dy) in [(angle, 0.0, 0.0), (-angle, 0, 0), (0, hop, 0), (0, -hop, 0), (0, 0, hop), (0, 0, -hop)] {
+                                    let c = score(t.1 + da, t.2 + dx, t.3 + dy)
+                                    if c < t.0 { t = (c, t.1 + da, t.2 + dx, t.3 + dy) }
+                                }
+                                hop *= 0.6; angle *= 0.6
+                            }
+                            let c = cos(t.1) * fit.scale, s = sin(t.1) * fit.scale, tx = t.2, ty = t.3
+                            let place: (P) -> P = { q in let x = q.x - o.x, y = q.y - o.y; return (tx + c * x - s * y, ty + s * x + c * y) }
+                            // How much better off each point would be.
+                            var gain = points.indices.map { i -> Double in
+                                if pinned.contains(i) { return -usual * 20 }
+                                guard heavy[i] > 0 else { return 0 }
+                                let to = place(points[i])
+                                var extra = 0.0
+                                for (d, v) in soft[i] where v.w > 0 { extra += Double(v.w) * lacking(to.x + c * d.x - s * d.y, to.y + s * d.x + c * d.y) }
+                                return now[i] - roughMismatch(i, to, t.1) + 0.5 * extra - 6 * heavy[i]
+                            }
+                            gain = points.indices.map { i in gain[i] * 0.5 + 0.5 * beside[i].reduce(0.0) { $0 + gain[$1] } / Double(max(1, beside[i].count)) }
+                            var ids: Set<Int> = [], next = [seed]
+                            while let i = next.popLast() { if (gain[i] > 0 || i == seed) && ids.insert(i).inserted { next += beside[i].filter { !ids.contains($0) } } }
+                            guard ids.count > 3, ids.count < points.count * 2 / 3 else { continue }
+                            var total = ids.reduce(0.0) { $0 + gain[$1] }
+                            // Tearing away from the rest costs; turning at a joint doesn't.
+                            for i in ids { for j in beside[i] where !ids.contains(j) {
+                                let to = place(points[j])
+                                total -= 7 * usual * min(3, hypot(to.x - goals[j].x, to.y - goals[j].y) / cell / fit.scale)
+                            } }
+                            if total > best?.gain ?? (usual * 30) { best = (total, t.1, ids, place) }
+                        }
+                    }
+                } }
+                guard let best else { break }
+                for i in best.ids { goals[i] = best.place(points[i]); turns[i] = best.turn }
+                settle(12, from: 0.5)
+            }
 
             // A limb that swung far is out of reach of that search. Find what still doesn't match,
             // and swing it around the joint where it meets the rest.
@@ -414,6 +601,11 @@ struct InBetween {
     /// Where a spot on the first drawing, in full-size pixels, ends up on the second.
     /// Spots just outside a thing go along with its nearest part.
     func moved(_ p: P) -> P {
+        let g = movedInside((p.x - Double(corner.x), p.y - Double(corner.y)))
+        return (g.x + Double(corner.x), g.y + Double(corner.y))
+    }
+
+    private func movedInside(_ p: P) -> P {
         let k = Double(shrink), x = p.x / k, y = p.y / k, w = a.small.width, h = a.small.height
         let i = Int(x.rounded(.down)), j = Int(y.rounded(.down))
         let label = i >= 0 && j >= 0 && i < w && j < h ? Int(a.labels[j * w + i]) : -1
@@ -440,6 +632,14 @@ struct InBetween {
 
     /// The drawing at `t`, from 0 (the first) to 1 (the second).
     func frame(_ t: Double) -> Bitmap {
+        let own = drawn(t)
+        if own.width == page.w && own.height == page.h { return own }
+        var out = Bitmap(width: page.w, height: page.h)
+        for y in 0..<own.height { let d = ((y + corner.y) * page.w + corner.x) * 4; out.px.replaceSubrange(d..<d + own.width * 4, with: own.px[y * own.width * 4..<(y + 1) * own.width * 4]) }
+        return out
+    }
+
+    private func drawn(_ t: Double) -> Bitmap {
         let isFirst = t < 0.5, side = isFirst ? a : b, meshes = isFirst ? forward : backward, amount = isFirst ? t : 1 - t
         var out = Bitmap(width: side.full.width, height: side.full.height)
         let alone = isFirst ? onlyA : onlyB

@@ -31,6 +31,12 @@ extension StudioModel {
 
     // MARK: In-betweens
 
+    /// The two drawings in-betweens would go between.
+    func inBetweenSource() -> (first: TileMap, second: TileMap, width: Int, height: Int, codec: LZ4Codec)? {
+        guard inBetweenProblem == nil, let l = activeLayer, let i = l.exposureIndex(at: currentFrame) else { return nil }
+        return (renderer.tiles[l.exposures[i].drawing] ?? [:], renderer.tiles[l.exposures[i + 1].drawing] ?? [:], document.width, document.height, renderer.codec)
+    }
+
     /// Why in-betweens can't be made here, or nil if they can.
     var inBetweenProblem: String? {
         guard let l = activeLayer else { return "Pick a layer first." }
@@ -45,7 +51,8 @@ extension StudioModel {
         return nil
     }
 
-    func makeInBetweens(_ count: Int, ease: Ease, inHold: Bool) {
+    /// `ready` saves working it out again when the preview already has.
+    func makeInBetweens(_ count: Int, ease: Ease, inHold: Bool, guides: [InBetween.Guide] = [], ready: InBetween? = nil) {
         if let problem = inBetweenProblem { show(problem); return }
         guard let index = activeLayerIndex, let i = document.layers[index].exposureIndex(at: currentFrame), count > 0 else { return }
         finishSelection()
@@ -55,7 +62,7 @@ extension StudioModel {
         work("Drawing \(count) in-between\(count == 1 ? "" : "s")") { report in
             let a = Bitmap(first, width: w, height: h, codec: codec), b = Bitmap(second, width: w, height: h, codec: codec)
             report(0.1)
-            guard let made = InBetween(from: a, to: b, isCancelled: { Task.isCancelled }) else { throw CancellationError() }
+            guard let made = ready ?? InBetween(from: a, to: b, guides: guides, wide: true, isCancelled: { Task.isCancelled }) else { throw CancellationError() }
             guard made.pairCount > 0 else { return [TileMap]() }
             var out: [TileMap] = []
             for n in 1...count {

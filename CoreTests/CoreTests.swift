@@ -928,6 +928,36 @@ final class InBetweenTests: XCTestCase {
         XCTAssertGreaterThan(m.px[(150 * 220 + 88) * 4 + 3], 250, "the body has no holes")
         XCTAssertLessThan(m.px[(150 * 220 + 40) * 4 + 3], 5)
     }
+    /// Line art, where an arm lying over other lines swings a long way.
+    private func sketch(_ degrees: Double) -> Bitmap {
+        let r = degrees * .pi / 180, s = (150.0, 130.0)
+        func on(_ u: Double, _ v: Double) -> (Double, Double) { (s.0 - u * cos(r) - v * sin(r), s.1 + u * sin(r) - v * cos(r)) }
+        let arm = [on(0, -9), on(80, -9), on(92, -18), on(104, 0), on(92, 18), on(80, 9), on(0, 9)]
+        return painted(420, 320) { x, y in
+            var d = abs(hypot((x - 190) / 45, (y - 170) / 70) - 1) * 50
+            d = min(d, abs(hypot(x - 190, y - 70) - 32), abs(hypot(x - 180, y - 66) - 5), abs(hypot(x - 200, y - 66) - 5))
+            for (a, b) in [((130.0, 190.0), (100.0, 215.0)), ((100, 215), (135, 225)), ((170, 238), (160, 290)), ((210, 238), (222, 290)), ((60, 165), (150, 180))] { d = min(d, toLine(x, y, a, b)) }
+            for (a, b) in zip(arm, arm.dropFirst()) { d = min(d, toLine(x, y, a, b)) }
+            return d < 1.8 ? (0, 0, 0, 1) : clear
+        }
+    }
+    func testSketchedArmSwingsAllTheWay() {
+        let a = sketch(-25), b = sketch(35), hand = { (d: Double) -> (Double, Double) in (150 - 100 * cos(d * .pi / 180), 130 + 100 * sin(d * .pi / 180)) }
+        // By hand: pull the fist to where it belongs.
+        let made = InBetween(from: a, to: b, guides: [.init(from: hand(-25), to: hand(35))], wide: true)!
+        let p = made.moved(hand(-25)), h = hand(35)
+        XCTAssertLessThan(hypot(p.x - h.0, p.y - h.1), 4)
+        XCTAssertGreaterThan(made.travel, 60)
+        for (t, d) in [(0.25, -10.0), (0.45, 2), (0.55, 8), (0.75, 20)] {
+            let m = made.frame(t), c = hand(d)
+            var near = 0
+            for y in Int(c.1) - 26...Int(c.1) + 26 { for x in Int(c.0) - 26...Int(c.0) + 26 where m.px[(y * 420 + x) * 4 + 3] > 120 { near += 1 } }
+            XCTAssertGreaterThan(near, 150, "the fist is on its way at \(t)")
+        }
+        // On its own.
+        let q = InBetween(from: a, to: b, wide: true)!.moved(hand(-25))
+        XCTAssertLessThan(hypot(q.x - h.0, q.y - h.1), 25, "\(q)")
+    }
     func testLoneThingsSwapHalfway() {
         let a = painted(200, 120) { x, y in hypot(x - 50, y - 60) < 15 ? (1, 0, 0, 1) : clear }
         let b = painted(200, 120) { x, y in hypot(x - 60, y - 60) < 15 ? (1, 0, 0, 1) : (hypot(x - 160, y - 30) < 5 ? (0, 0, 0, 1) : clear) }
