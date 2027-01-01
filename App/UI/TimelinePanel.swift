@@ -534,7 +534,7 @@ private struct ExposureBlock: View {
 
     var body: some View {
         let isActive = layer.id == model.activeLayerID && exposure.contains(model.currentFrame)
-        let length = exposure.length, hasHandles = (isActive || held != nil) && !layer.isLocked && !isLifted
+        let length = exposure.length, hasHandles = (isActive || held != nil) && !layer.isLocked && !isLifted && layer.colors == nil
         let shape = RoundedRectangle(cornerRadius: min(6, cell / 4))
         shape.fill(Color(white: 0.86))
             .overlay(alignment: .leading) {

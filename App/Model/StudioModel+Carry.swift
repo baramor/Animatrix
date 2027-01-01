@@ -55,7 +55,7 @@ extension StudioModel {
     }
 
     /// Reads a drawing's pixels later, away from the main thread.
-    private func bitmap(_ d: UUID, _ layer: AnimLayer) -> @Sendable () -> Bitmap {
+    func bitmap(_ d: UUID, _ layer: AnimLayer) -> @Sendable () -> Bitmap {
         let (w, h, codec) = (document.width, document.height, renderer.codec)
         if layer.isVector {
             let art = document.vectors[d] ?? VectorArt()

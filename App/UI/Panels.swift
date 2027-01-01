@@ -397,7 +397,7 @@ struct LayersPanel: View {
             if !layer.isVector && !layer.isVideo { Toggle("Paint only on existing paint", isOn: Binding { layer.alphaLock } set: { v in model.editLayer(layer.id, "Alpha Lock") { $0.alphaLock = v } }) }
             maskControls(layer)
             Theme.line.frame(height: 1)
-            if !layer.isVideo && layer.follows == nil {
+            if !layer.isVideo && layer.follows == nil && layer.colors == nil {
                 Button("Add Details Layer", systemImage: "sparkles.rectangle.stack") { model.addDetailsLayer() }
                 if !layer.isVector && model.carryBase != nil { Button("Carry Details Forward", systemImage: "arrow.forward.to.line") { showsCarry = true } }
             }

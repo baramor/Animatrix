@@ -26,6 +26,7 @@ extension AnimDocument {
             kept[0].weights = nil
             kept[0].isClipped = false
             kept[0].follows = nil
+            kept[0].colors = nil
         case .character:
             guard let rig = layers[i].rig else { return nil }
             kept = layers.filter { $0.rig == rig }
@@ -90,6 +91,7 @@ extension AnimDocument {
             for j in out.layers[i].exposures.indices { out.layers[i].exposures[j].id = UUID(); out.layers[i].exposures[j].drawing = new(out.layers[i].exposures[j].drawing) }
             out.layers[i].mouths = out.layers[i].mouths?.mapValues(new)
             out.layers[i].follows = nil
+            out.layers[i].colors = nil
             out.layers[i].carried = nil
             if let m = out.layers[i].mask { out.layers[i].mask!.drawing = new(m.drawing) }
             out.layers[i].rig = out.layers[i].rig.map(new)

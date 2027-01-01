@@ -135,6 +135,10 @@ final class StudioModel {
     var quickShapes = true { didSet { Settings.save(quickShapes, "quickShapes") } }
     var fillTolerance = 0.15
     var fillUsesAllLayers = true
+    var fillScope: FillScope = Settings.load("fillScope") ?? .one { didSet { Settings.save(fillScope, "fillScope") } }
+    var fillGap: GapSize = Settings.load("fillGap") ?? .medium { didSet { Settings.save(fillGap, "fillGap") } }
+    /// Color goes on a layer of its own beneath the lines.
+    var fillsUnder: Bool = Settings.load("fillsUnder") ?? true { didSet { Settings.save(fillsUnder, "fillsUnder") } }
     /// Frames each new drawing is held for.
     var newDrawingLength: Int { didSet { Settings.save(newDrawingLength, "newDrawingLength") } }
 
@@ -344,6 +348,7 @@ final class StudioModel {
         // Work on a copy: `change` may read the model, which is fatal while `document` itself is being modified.
         var next = document
         change(&next)
+        next.matchColors(from: document)
         document = next
         canvasChanged()
     }
@@ -363,6 +368,8 @@ final class StudioModel {
     }
 
     func record(_ name: String, before: AnimDocument, after: AnimDocument, patches: [PixelPatch]) {
+        var after = after
+        after.matchColors(from: before)
         guard before != after || !patches.isEmpty else { return }
         let redrawn = Self.redrawn(before, after)
         document = after
@@ -474,27 +481,6 @@ final class StudioModel {
         recentColors.removeAll { $0 == color }
         recentColors.insert(color, at: 0)
         if recentColors.count > 14 { recentColors.removeLast(recentColors.count - 14) }
-    }
-
-    func fill(at p: CGPoint) {
-        guard canPaint(), let layer = activeLayer else { return }
-        let x = Int(p.x.rounded(.down)), y = Int(p.y.rounded(.down))
-        guard x >= 0, y >= 0, x < document.width, y < document.height else { return }
-        var seen = document
-        if !fillUsesAllLayers {
-            var only = layer
-            only.opacity = 1
-            only.blend = .normal
-            only.isClipped = false
-            seen.layers = [only]
-        }
-        // Look at the page from inside the layer, so the fill lands where the lines appear.
-        if !fillUsesAllLayers { seen.layers[0].motion = nil }
-        let space = fillUsesAllLayers ? activeMatrix.inverted() : .identity
-        let px = renderer.pixels(seen, frame: currentFrame, background: fillUsesAllLayers, space: space, restingRig: restingRig, effects: false)
-        guard let area = FloodFill.mask(pixels: px, width: document.width, height: document.height, x: x, y: y, tolerance: fillTolerance, grow: 1) else { return }
-        let mode: Paint.Mode = layer.alphaLock && !isMasking ? .paintInsideAlpha : .paint
-        paint("Fill") { renderer.fill(mask: area.mask, bounds: area.bounds, drawing: $0, paint: Paint(color: isMasking ? .white : color, opacity: 1, mode: mode)) }
     }
 
     // MARK: Masks
@@ -848,6 +834,7 @@ final class StudioModel {
 
     func moveExposure(_ id: UUID, in layer: UUID, toFrame frame: Int) {
         guard let i = document.index(of: layer), !document.layers[i].isLocked else { return }
+        if let c = document.layers[i].colors, let n = document.index(of: c) { show("Colors keep the timing of “\(document.layers[n].name)”. Move the drawing there."); return }
         edit("Move Drawing") { $0.layers[i].move(id, toFrame: max(0, frame)) }
         if let e = document.layers[i].exposures.first(where: { $0.id == id }) { go(to: e.start) }
     }

@@ -2,7 +2,7 @@
 
 A native 2D animation studio for iPad (iPadOS 17 or later), written in Swift, SwiftUI and Metal.
 
-## What works in this version (1.2)
+## What works in this version (1.3)
 
 This covers phases 1 to 3 of the plan, phase 4 apart from the items listed below, phases 5 and 7, and phase 6. Everything on screen is meant to do something; there are no placeholder buttons.
 
@@ -18,6 +18,7 @@ This covers phases 1 to 3 of the plan, phase 4 apart from the items listed below
 - **Carry Forward:** details drawn on one drawing follow it through the others, squashing, stretching, turning, rolling or bending with it, on a layer of their own; fix one by hand and carry on from there.
 - **Draw over video:** a clip from Photos or Files becomes a guide layer, frame by frame, left out of the finished film. Any layer can be a guide.
 - **Film colors:** named colors that can be changed in every drawing of a scene or the whole film at once.
+- **Coloring:** fill one drawing, the later ones or all of them with one tap; gaps in sketchy lines are closed; colors go on their own layer under the lines and keep their timing and motion.
 - **Text:** words on their own layer in any font, with size, spacing, outline, gradient, scaling and turning, editable later or turned into shapes.
 - **Simplify points:** thins out the points of shapes at any time, for picked shapes, a drawing or a whole layer, with a live preview.
 - **Timeline edges:** drag either end of a drawing. A quick drag takes its neighbors along; resting first leaves them where they are.

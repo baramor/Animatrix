@@ -104,7 +104,7 @@ struct StudioView: View {
                     }
                 }
             }
-            .overlay(alignment: .bottom) { VStack(spacing: 8) { RigBar(model: model); SimplifyBar(model: model); VectorBar(model: model); SelectionBar(model: model) }.padding(.bottom, 16) }
+            .overlay(alignment: .bottom) { VStack(spacing: 8) { RigBar(model: model); SimplifyBar(model: model); FillBar(model: model); VectorBar(model: model); SelectionBar(model: model) }.padding(.bottom, 16) }
             .overlay(alignment: .top) { TextCard(model: model) }
             .overlay(alignment: .top) { notice }
             .background { CopyKeys(model: model) }

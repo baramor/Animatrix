@@ -214,7 +214,87 @@ enum SelfTest {
         m.newDrawingLength = 2
     }
 
+    /// Filling past gaps, under the lines and through many drawings.
+    private static func fills(_ check: (String, Bool, String) -> Void) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("selftest-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root); Settings.save(true, "fillsUnder"); Settings.save(StudioModel.FillScope.one, "fillScope") }
+        let store = ProjectStore(root: root), film = AnimDocument.new(name: "Fills", width: 600, height: 400, fps: 12)
+        try store.save(film, changed: [:], codecTag: 1)
+        let m = try StudioModel(loaded: store.load(film.id, codecTag: 1), store: store), r = m.renderer
+        func ink(_ x: Double, _ y: Double, _ frame: Int) -> [Int] {
+            let i = (Int(y) * 600 + Int(x)) * 4
+            return r.pixels(m.document, frame: frame)[i..<(i + 4)].map(Int.init)
+        }
+        func isGold(_ p: [Int]) -> Bool { p[0] > 220 && p[1] > 150 && p[2] < 60 }
+        func isWhite(_ p: [Int]) -> Bool { p.allSatisfy { $0 > 250 } }
+        m.brushID = Brush.presets[2].id
+        m.symmetry = .off
+        m.fillsUnder = true
+        m.fillGap = .large
+        var brush = m.brush
+        brush.size = 5
+        brush.stabilization = 0
+        let lines = m.activeLayerID, set = (0..<6).map { _ in UUID() }
+        m.editActive("Setup") { $0.exposures = set.enumerated().map { Exposure(drawing: $0.element, start: $0.offset * 2, length: 2) } }
+        // A wobbly circle walking across, with a gap in its outline on most drawings. The last one is a scribble.
+        func middle(_ n: Int) -> (x: Double, y: Double) { (150 + Double(n) * 55, 200 + Double(n % 2) * 14) }
+        m.color = RGBA(r: 0, g: 0, b: 0)
+        for n in 0..<6 {
+            m.go(to: n * 2)
+            let c = middle(n), gap = [0.1, 0, 0.15, 0.12, 0, 0][n], radius = 62 + Double(n) * 2
+            var nodes = (0...70).map { i -> VNode in
+                let a = gap + Double(i) / 70 * (2 * .pi - 2 * gap), d = radius + 3 * sin(a * 5 + Double(n))
+                return VNode(x: c.x + d * cos(a), y: c.y + d * sin(a), isCorner: true)
+            }
+            if n == 5 { nodes = [VNode(x: 40, y: 40, isCorner: true), VNode(x: 90, y: 60, isCorner: true)] }
+            r.beginStroke()
+            r.add(QuickShape.stamps(along: VShape(nodes: nodes), brush: brush, pressure: 1), brush: brush)
+            m.paint("Line") { r.commitStroke(to: $0, paint: m.currentPaint) }
+        }
+        let outline = (0..<6).map { ink(middle($0).x - 60, middle($0).y, $0 * 2) }
+        m.go(to: 0)
+        m.color = RGBA(r: 0.95, g: 0.7, b: 0.1)
+        m.tool = .fill
+        m.fillScope = .one
+        m.fillGap = .off
+        m.fill(at: CGPoint(x: 150, y: 200))
+        check("fill: without closing gaps it gets out", isGold(ink(500, 50, 0)), "\(ink(500, 50, 0))")
+        m.undo()
+        check("fill: one undo takes the color layer away", m.document.layers.count == 1 && isWhite(ink(150, 200, 0)), "\(m.document.layers.count)")
+        m.fillGap = .large
+        m.fill(at: CGPoint(x: 150, y: 200))
+        check("fill: a gap is closed", isGold(ink(150, 200, 0)) && isGold(ink(200, 200, 0)) && isWhite(ink(500, 50, 0)) && isWhite(ink(240, 200, 0)), "\(ink(240, 200, 0))")
+        check("fill: color goes under the lines", m.document.layers.count == 2 && m.document.layers[0].colors == lines && m.activeLayerID == lines && ink(middle(0).x - 60, 200, 0) == outline[0], "\(ink(90, 200, 0))")
+        m.undo()
+
+        m.go(to: 4)
+        m.fillScope = .all
+        m.fill(at: CGPoint(x: middle(2).x, y: middle(2).y))
+        for _ in 0..<600 where m.busy != nil { try await Task.sleep(for: .milliseconds(50)) }
+        let gold = (0..<5).map { isGold(ink(middle($0).x, middle($0).y, $0 * 2)) && isGold(ink(middle($0).x, middle($0).y + 40, $0 * 2)) }
+        let clean = (0..<6).map { isWhite(ink(560, 20, $0 * 2)) && isWhite(ink(20, 380, $0 * 2)) }
+        check("fill: one tap colors every drawing", !gold.contains(false), "\(gold)")
+        check("fill: nothing spills, and the scribble is left alone", !clean.contains(false) && m.document.layers[0].exposures.count == 5, "\(clean) \(m.document.layers[0].exposures.count) \(m.notice ?? "")")
+        m.color = RGBA(r: 0.9, g: 0.1, b: 0.1)
+        m.fillScope = .later
+        m.fill(at: CGPoint(x: middle(2).x, y: middle(2).y))
+        for _ in 0..<600 where m.busy != nil { try await Task.sleep(for: .milliseconds(50)) }
+        check("fill: recolors from here on", isGold(ink(middle(1).x, 200, 2)) && !isGold(ink(middle(2).x, 200, 4)) && ink(middle(4).x, 200, 8)[0] > 200 && ink(middle(4).x, 200, 8)[1] < 60 && m.document.layers.count == 2, "")
+        m.undo()
+        // Timing and motion stay together.
+        m.dragEdge(m.document.layers[1].exposures[0].id, in: lines, isStart: false, by: 3, keepsOthers: false)
+        m.endEdge(m.document.layers[1].exposures[0].id, isStart: false, wanted: 3, keepsOthers: false)
+        check("fill: colors keep time with the lines", m.document.layers[0].exposures.map(\.start) == [0, 5, 7, 9, 11] && isGold(ink(middle(1).x, 200, 5)), "\(m.document.layers[0].exposures.map(\.start))")
+        m.undo(); m.undo()
+        check("fill: one undo clears every drawing", m.document.layers.count == 1 && isWhite(ink(middle(3).x, middle(3).y, 6)), "")
+        m.redo()
+        try store.save(m.document, changed: r.takeUnsaved(), vectors: m.document.vectors, codecTag: r.codec.tag, thumbnail: nil)
+        check("fill: colors stay linked after saving", try store.load(film.id, codecTag: 1).document.layers[0].colors == lines, "")
+        m.fillScope = .one
+    }
+
     static func run() async {
+        Settings.save(false, "fillsUnder")
         try? Data().write(to: record)
         var failures = 0, count = 0
         func check(_ name: String, _ passed: Bool, _ detail: String = "") {
@@ -1219,6 +1299,7 @@ enum SelfTest {
             check("repeated short exports", sizes == 6, "\(sizes) of 6")
 
             try studioTools(check)
+            try await fills(check)
 
             // Playback keeps to the clock.
             // Starting and stopping quickly is what trips up audio hardware.

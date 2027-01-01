@@ -1612,3 +1612,83 @@ final class LetterTests: XCTestCase {
         XCTAssertTrue(inked(0, 0)); XCTAssertFalse(inked(15, 0)); XCTAssertTrue(inked(32, 0)); XCTAssertFalse(inked(60, 0)); XCTAssertTrue(inked(200, 0))
     }
 }
+
+final class AreaFillTests: XCTestCase {
+    /// A figure: a round body with an arm, and gaps in the outline.
+    private func figure(_ cx: Double, _ cy: Double, r: Double = 60, gap: Double = 0, w: Int = 480, h: Int = 320, split: Bool = false) -> Bitmap {
+        var m = Bitmap(width: w, height: h)
+        for y in 0..<h { for x in 0..<w {
+            let dx = Double(x) - cx, dy = Double(y) - cy, d = abs(hypot(dx, dy) - r)
+            var a = max(0, min(1, 2.5 - d))
+            if gap > 0, dx > 0, abs(dy) < gap / 2 { a = 0 }
+            // A small eye, and a line across the body.
+            a = max(a, max(0, min(1, 2 - abs(hypot(dx + r * 0.3, dy + r * 0.3) - r * 0.2))))
+            if split, abs(dy - r * 0.5) < 1.5, abs(dx) < r { a = 1 }
+            m.px[(y * w + x) * 4 + 3] = UInt8(a * 255)
+        } }
+        return m
+    }
+    private func map(_ m: Bitmap, _ gap: Double) -> AreaMap { AreaMap(m, kind: .init(m, 0, 0), tolerance: 0.15, gap: gap) }
+
+    func testGapsAreClosedOnlyWhenColorWouldEscape() {
+        let whole = map(figure(200, 160), 20).area(at: 200, 170)!
+        XCTAssertFalse(whole.isOpen)
+        let leaky = map(figure(200, 160, gap: 12), 0).area(at: 200, 170)!
+        XCTAssertTrue(leaky.isOpen, "without closing gaps it gets out")
+        let closed = map(figure(200, 160, gap: 12), 20).area(at: 200, 170)!
+        XCTAssertFalse(closed.isOpen)
+        XCTAssertEqual(Double(closed.size), Double(whole.size), accuracy: Double(whole.size) * 0.02)
+        let back = map(figure(200, 160, gap: 12), 20).area(at: 10, 10)!
+        XCTAssertTrue(back.isOpen)
+        XCTAssertNil(map(figure(200, 160), 20).area(at: 260, 160), "a line isn't an area")
+    }
+
+    func testColorStaysUnderTheLines() {
+        let m = figure(200, 160), a = map(m, 0), area = a.area(at: 200, 170)!, t = a.tucked(area, by: 6)
+        XCTAssertGreaterThan(t.size, area.size)
+        for (x, y) in [(259, 160), (200, 219)] { XCTAssertTrue(t.contains(x, y), "under the middle of the line") }
+        for y in 0..<320 { for x in 0..<480 where t.contains(x, y) { XCTAssertLessThan(hypot(Double(x) - 200, Double(y) - 160), 62.5) } }
+    }
+
+    func testAreasAreFoundInLaterDrawings() {
+        // It moves, grows, gets a line across, and has gaps in places.
+        let all = [figure(150, 160), figure(160, 165), figure(185, 160, gap: 10), figure(215, 150, r: 66), figure(250, 150, r: 66, split: true), figure(330, 150, r: 62, gap: 14), Bitmap(width: 480, height: 320), figure(340, 150, r: 60)]
+        for (name, x, y, r) in [("body", 150, 175, 60.0), ("eye", 132, 142, 11.0)] {
+            let start = map(all[0], 20).area(at: x, y)!
+            var got: [AreaMap.Area?] = []
+            AreaFollow.run(start, in: all[0], kind: .init(all[0], 0, 0), tolerance: 0.15, gap: 20, tuck: 0, count: all.count - 1, load: { all[$0 + 1] }, made: { _, a in got.append(a) })
+            XCTAssertEqual(got.count, 7)
+            XCTAssertNil(got[5] ?? nil, "nothing on an empty page")
+            for (n, a) in got.enumerated() where n != 5 {
+                guard let a else { XCTFail("\(name) lost in \(n + 1)"); continue }
+                XCTAssertFalse(a.isOpen)
+                XCTAssertEqual(Double(a.size), Double(start.size), accuracy: Double(start.size) * 0.3, "\(name) \(n + 1), \(r)")
+            }
+        }
+    }
+
+    func testColorsKeepUpWithTheirLines() {
+        var d = AnimDocument.new(name: "a", width: 10, height: 10, fps: 24)
+        let ids = (0..<3).map { _ in UUID() }, paint = (0..<3).map { _ in UUID() }
+        d.layers[0].exposures = ids.enumerated().map { Exposure(drawing: $0.element, start: $0.offset * 4, length: 4) }
+        var c = AnimLayer(name: "c")
+        c.colors = d.layers[0].id
+        c.exposures = paint.enumerated().map { Exposure(drawing: $0.element, start: $0.offset * 4, length: 4) }
+        d.layers.insert(c, at: 0)
+        func edit(_ f: (inout AnimDocument) -> Void) { let b = d; f(&d); d.matchColors(from: b) }
+        func pairs() -> Bool { d.layers[0].exposures.allSatisfy { e in d.layers[1].exposures.contains { $0.start == e.start && $0.length == e.length && ids.firstIndex(of: $0.drawing) == paint.firstIndex(of: e.drawing) } } }
+        edit { $0.layers[1].setLength(of: $0.layers[1].exposures[0].id, to: 9) }
+        XCTAssertTrue(pairs()); XCTAssertEqual(d.layers[0].exposures.map(\.start), [0, 9, 13])
+        edit { $0.layers[1].exposures.swapAt(0, 1); $0.layers[1].exposures[0].start = 0; $0.layers[1].exposures[1].start = 4 }
+        XCTAssertTrue(pairs()); XCTAssertEqual(d.layers[0].exposures.count, 3)
+        // Taking a color away leaves the others where they belong.
+        edit { let gone = $0.layers[0].exposures.remove(at: 0); for i in $0.layers[0].exposures.indices { $0.layers[0].exposures[i].start -= gone.length } }
+        XCTAssertTrue(pairs()); XCTAssertEqual(d.layers[0].exposures.count, 2)
+        edit { $0.layers[1].motion = Motion(keys: [Keyframe(frame: 0, pose: Pose())]) }
+        XCTAssertEqual(d.layers[0].motion?.keys.count, 1)
+        edit { $0.layers[0].motion!.keys[0].pose.x = 30 }
+        XCTAssertEqual(d.layers[1].motion?.keys[0].pose.x, 30, "moving the colors moves the lines")
+        edit { $0.layers.remove(at: 1) }
+        XCTAssertNil(d.layers[0].colors)
+    }
+}

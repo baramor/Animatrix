@@ -133,6 +133,32 @@ final class StudioUITests: XCTestCase {
         shot("moved")
     }
 
+    /// Three drawings of a figure, filled with one tap.
+    func testFillAllDrawings() {
+        app.buttons["Ellipse"].tap()
+        for n in 0..<3 {
+            let x = 0.3 + Double(n) * 0.04
+            at(x, 0.2).press(forDuration: 0.05, thenDragTo: at(x + 0.13, 0.45))
+            sleep(1)
+            if n < 2 { app.buttons["Next drawing"].firstMatch.tap() }
+        }
+        app.buttons["Fill"].tap()
+        XCTAssertTrue(app.buttons["All Drawings"].waitForExistence(timeout: 5))
+        app.buttons["All Drawings"].tap()
+        shot("fill_bar")
+        at(0.445, 0.33).tap()
+        let done = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Filled 3 drawings'")).firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 60), "one tap fills all three")
+        shot("fill_all")
+        app.buttons["Previous drawing"].firstMatch.tap()
+        app.buttons["Previous drawing"].firstMatch.tap()
+        sleep(1)
+        shot("fill_first")
+        app.buttons["Undo"].firstMatch.tap()
+        sleep(1)
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
     /// Draw a shape and move its points, copy artwork to another frame, and type some words.
     func testShapePointsCopyAndText() {
         app.buttons["Layers"].firstMatch.tap()

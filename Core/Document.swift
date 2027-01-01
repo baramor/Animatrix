@@ -117,6 +117,8 @@ struct AnimLayer: Codable, Hashable, Identifiable {
     var follows: UUID?
     /// Drawings made by Carry Forward, with a mark that tells if they were touched since.
     var carried: [String: Int]?
+    /// The layer of lines this one holds the colors for.
+    var colors: UUID?
 
     enum Kind: String, Codable { case vector, video }
     var isVector: Bool { kind == .vector }
