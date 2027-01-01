@@ -650,8 +650,8 @@ final class StudioUITests: XCTestCase {
         XCTAssertTrue(app.buttons["makeGroup"].waitForExistence(timeout: 5))
         let eyes = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Lock '")).allElementsBoundByIndex
         XCTAssertGreaterThan(eyes.count, 1)
-        // The layer picked already stays; the others join.
-        for e in eyes.dropFirst() { e.coordinate(withNormalizedOffset: CGVector(dx: -2.5, dy: 0.5)).tap() }
+        // The active one, at the bottom, is already picked.
+        for e in eyes.dropLast() { e.coordinate(withNormalizedOffset: CGVector(dx: -2.5, dy: 0.5)).tap() }
         shot("gathering")
         app.buttons["makeGroup"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Close Group 1"].waitForExistence(timeout: 5), "the group has its own row on the timeline")

@@ -10,6 +10,8 @@ permissions:
 
 jobs:
   build:
+    # "[quick] testA testB" in a commit message runs only those touch tests.
+    if: ${{ !contains(github.event.head_commit.message, '[quick]') }}
     runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
@@ -64,6 +66,7 @@ jobs:
           xcrun simctl install "$id" simbuild/Build/Products/Debug-iphonesimulator/Animatrix.app
 
       - name: Self-test on the real renderer
+        if: ${{ !contains(github.event.head_commit.message, '[quick]') }}
         run: |
           xcrun simctl terminate "$IPAD" com.baramor.animatrix || true
           # The simulator's sound server needs a while after starting up. Used too early, it stalls and
@@ -96,14 +99,20 @@ jobs:
 
       - name: Simulated touches, in landscape
         timeout-minutes: 55
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           mkdir -p shots
+          only=()
+          case "$MESSAGE" in *'[quick]'*) for t in $(grep -oE 'test[A-Z][A-Za-z]+' <<< "$MESSAGE"); do only+=("-only-testing:AnimatrixUITests/StudioUITests/$t"); done;; esac
           xcodebuild test-without-building -project Animatrix.xcodeproj -scheme Animatrix \
             -test-timeouts-enabled YES -maximum-test-execution-time-allowance 420 \
+            ${only[@]+"${only[@]}"} \
             -destination "id=$IPAD" -derivedDataPath simbuild > uitest.txt 2>&1 && ok=0 || ok=1
           grep -E 'Test Case|error|XCTAssert|TEST ' uitest.txt || true
           [ $ok = 0 ] || grep -E '^ +t = ' uitest.txt | grep -B25 -m3 'Failed' || true
           cp /tmp/animatrix-shots/*.png shots/ || true
+          sed 's/^/TRACE /' /tmp/animatrix-trace.txt 2>/dev/null || true
           # The log copy lets the result be checked without downloading it.
           for f in shots/*.png; do
             name=$(basename "$f" .png)

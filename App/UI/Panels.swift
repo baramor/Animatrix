@@ -411,10 +411,9 @@ struct LayersPanel: View {
                     model.makeGroup(g)
                 } label: {
                     Label(g.count < 2 ? "Group" : "Group \(g.count) Layers", systemImage: "folder").fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 40)
-                        .foregroundStyle(Theme.onAccent).background(Theme.accent, in: RoundedRectangle(cornerRadius: 9))
+                        .foregroundStyle(g.isEmpty ? Theme.dim : Theme.onAccent).background(g.isEmpty ? Theme.raised : Theme.accent, in: RoundedRectangle(cornerRadius: 9))
                 }
                 .disabled(g.isEmpty)
-                .opacity(g.isEmpty ? 0.4 : 1)
                 .accessibilityIdentifier("makeGroup")
             }
             .buttonStyle(PressStyle())

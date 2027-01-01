@@ -1,6 +1,13 @@
 import SwiftUI
 import UIKit
 
+func trace(_ text: @autoclosure () -> String) {
+    #if DEBUG
+    let line = Data((String(format: "%.2f ", Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1000)) + text() + "\n").utf8), url = URL(fileURLWithPath: "/tmp/animatrix-trace.txt")
+    if let f = try? FileHandle(forWritingTo: url) { f.seekToEndOfFile(); f.write(line); try? f.close() } else { try? line.write(to: url) }
+    #endif
+}
+
 /// Hold to pick something up on the timeline. Drag to move it, or let go without moving for its menu.
 struct HoldToMove: ViewModifier {
     let model: StudioModel
@@ -56,11 +63,13 @@ struct HoldToCarry: ViewModifier {
                 .updating($isHeld) { value, held, _ in if case .second(true, _) = value { held = true } }
                 .onChanged { value in
                     guard case .second(true, let drag?) = value else { return }
+                    trace("hold drag \(drag.translation.width)")
                     if abs(drag.translation.width) > 8 { hasMoved = true }
                     model.timelineTouch?.carry(from: drag.startLocation.x, to: drag.location.x)
                 })
             // Watching the hold itself also catches a finger lifted without moving.
             .onChange(of: isHeld) { _, held in
+                trace("held \(held) moved \(hasMoved)")
                 if held {
                     model.stop()
                     model.isTimelineBusy = true
@@ -225,6 +234,7 @@ struct TimelineScrubber: UIViewRepresentable {
         }
 
         override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+            trace("begin? \(g === pan) busy \(model.isTimelineBusy) at \(pan.location(in: scroll)) v \(pan.velocity(in: scroll))")
             guard g === pan, let scroll, !model.isTimelineBusy else { return false }
             let p = pan.location(in: scroll), v = pan.velocity(in: scroll)
             guard p.x - scroll.contentOffset.x > TimelineTracks.names else { return false }
@@ -233,6 +243,7 @@ struct TimelineScrubber: UIViewRepresentable {
         }
 
         @objc private func panned() {
+            defer { trace("pan \(pan.state.rawValue) use \(use) lanes \(lanes.count) picked \(model.pickedCount) by \(model.carriedBy)") }
             switch pan.state {
             case .began:
                 model.stop()
