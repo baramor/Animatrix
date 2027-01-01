@@ -40,6 +40,16 @@ struct TimelinePanel: View {
             IconButton(title: "Loop", symbol: "repeat", isOn: model.loops, size: 34) { model.loops.toggle() }
             playbackMenu
             Spacer(minLength: 8)
+            if model.picksDrawings { PickBar(model: model).transition(.opacity.combined(with: .move(edge: .trailing))) } else { drawingButtons.transition(.opacity) }
+            Image(systemName: "arrow.left.and.right").font(.caption).foregroundStyle(Theme.dim).padding(.leading, 8).accessibilityHidden(true)
+            Slider(value: $workspace.saved.cellWidth, in: 6...60).frame(minWidth: 40, maxWidth: 84).accessibilityLabel("Timeline zoom")
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 46)
+    }
+
+    private var drawingButtons: some View {
+        HStack(spacing: 2) {
             Button { model.addDrawing() } label: {
                 Label("Drawing", systemImage: "plus").font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 14).frame(height: 36)
@@ -53,12 +63,9 @@ struct TimelinePanel: View {
             IconButton(title: "Hold one frame less", symbol: "minus", size: 38) { model.changeHold(by: -1) }.keyboardShortcut("-", modifiers: [])
             IconButton(title: "Hold one frame longer", symbol: "arrow.right.to.line", size: 38) { model.changeHold(by: 1) }.keyboardShortcut("=", modifiers: [])
             IconButton(title: "Delete drawing", symbol: "trash", size: 38) { model.deleteDrawing() }
+            IconButton(title: "Select drawings", symbol: "checkmark.circle", size: 38) { model.startPicking() }
             drawingMenu
-            Image(systemName: "arrow.left.and.right").font(.caption).foregroundStyle(Theme.dim).padding(.leading, 8).accessibilityHidden(true)
-            Slider(value: $workspace.saved.cellWidth, in: 6...60).frame(width: 84).accessibilityLabel("Timeline zoom")
         }
-        .padding(.horizontal, 10)
-        .frame(height: 46)
     }
 
     private var playbackMenu: some View {
@@ -79,7 +86,8 @@ struct TimelinePanel: View {
     private var drawingMenu: some View {
         Menu {
             Button("Copy Drawing", systemImage: "doc.on.doc") { model.copyDrawing() }.disabled(model.activeExposure == nil)
-            Button("Paste as New Drawing", systemImage: "doc.on.clipboard") { model.pasteDrawing() }.disabled(!model.hasCopiedDrawing)
+            Button("Select Drawings", systemImage: "checkmark.circle") { model.startPicking() }
+            Button(model.copiedRun == nil ? "Paste as New Drawing" : "Paste Drawings", systemImage: "doc.on.clipboard") { model.pasteDrawing() }.disabled(!model.hasCopiedDrawing)
             Button("Make In-Betweens", systemImage: "wand.and.stars") { showsInBetweens = true }
             Button("Carry Details Forward", systemImage: "arrow.forward.to.line") { showsCarry = true }
             Button("Split Hold at Playhead", systemImage: "scissors") { model.splitHold() }
@@ -140,18 +148,35 @@ struct TimelineTracks: View {
     static let names: CGFloat = 156, ruler: CGFloat = 36, row: CGFloat = 46, keys: CGFloat = 26
 
     /// Layers with movement get a second strip for their keys.
-    static func height(_ layer: AnimLayer) -> CGFloat { row + (layer.motion?.isEmpty ?? true ? 0 : keys) }
+    static func height(_ layer: AnimLayer) -> CGFloat { height(layer.motion) }
+    static func height(_ motion: Motion?) -> CGFloat { row + (motion?.isEmpty ?? true ? 0 : keys) }
+    static func height(_ r: AnimDocument.Row) -> CGFloat { switch r { case .group(let g): height(g.motion); case .layer(let l): height(l) } }
+
+    /// Where a swipe finds which drawings.
+    struct Lane { var top: CGFloat, bottom: CGFloat; var layers: [UUID] }
+    private func lanes(_ rows: [AnimDocument.Row], from top: CGFloat) -> [Lane] {
+        var y = top
+        return rows.map { r -> Lane in
+            defer { y += Self.height(r) }
+            switch r {
+            // An open group's drawings are right below it.
+            case .group(let g): return Lane(top: y, bottom: y + Self.row, layers: g.isOpen ? [] : model.document.members(of: g.id).map(\.id))
+            case .layer(let l): return Lane(top: y, bottom: y + Self.row, layers: [l.id])
+            }
+        }
+    }
 
     var body: some View {
         GeometryReader { space in
-            let layers = Array(model.document.layers.reversed())
+            let rows = model.document.rows
             let rigs = model.document.usedRigs
             let cameras = model.document.cameras
             let effects = model.document.animatedEffects
             // Room past the end to drop drawings and scrub.
             let frames = model.document.frameCount + 48
             let width = max(space.size.width, Self.names + CGFloat(frames) * cell)
-            let height = max(space.size.height, Self.ruler + layers.reduce(0) { $0 + Self.height($1) } + CGFloat(cameras.count) * Self.row + CGFloat(rigs.count + effects.count) * Self.row + CGFloat(model.document.audioTracks.count) * Self.row)
+            let above = Self.ruler + CGFloat(cameras.count + rigs.count + effects.count + model.document.audioTracks.count) * Self.row
+            let height = max(space.size.height, above + rows.reduce(0) { $0 + Self.height($1) })
             let first = max(0, Int(offset.x / cell) - 2)
             let visible = first...(first + Int(space.size.width / cell) + 4)
 
@@ -172,9 +197,15 @@ struct TimelineTracks: View {
                             }
                             // Sound sits on top, next to the mouth layer that follows it.
                             ForEach(model.document.audioTracks) { SoundRow(model: model, track: $0, cell: cell, visible: visible, width: width - Self.names) }
-                            ForEach(layers) { TrackRow(model: model, layer: $0, cell: cell, visible: visible, width: width - Self.names) }
+                            ForEach(rows) { r in
+                                switch r {
+                                case .group(let g): GroupRow(model: model, group: g, cell: cell, visible: visible, width: width - Self.names)
+                                case .layer(let l): TrackRow(model: model, layer: l, cell: cell, visible: visible, width: width - Self.names)
+                                }
+                            }
                         }
                         .padding(.leading, Self.names).padding(.top, Self.ruler)
+                        MarqueeBox(model: model)
                         Playhead(model: model, cell: cell, height: height - Self.ruler)
                             .offset(x: Self.names, y: Self.ruler)
                         Ruler(model: model, cell: cell, visible: visible, width: width - Self.names)
@@ -184,7 +215,12 @@ struct TimelineTracks: View {
                             ForEach(rigs) { rigName($0) }
                             ForEach(effects, id: \.effect.id) { effectName($0.owner, $0.effect) }
                             ForEach(model.document.audioTracks) { soundName($0) }
-                            ForEach(layers) { name($0) }
+                            ForEach(rows) { r in
+                                switch r {
+                                case .group(let g): groupName(g)
+                                case .layer(let l): name(l)
+                                }
+                            }
                         }
                             .frame(width: Self.names)
                             .background(Theme.bar)
@@ -193,7 +229,7 @@ struct TimelineTracks: View {
                         Theme.bar.frame(width: Self.names, height: Self.ruler).offset(x: offset.x, y: offset.y)
                     }
                     .frame(width: width, height: height, alignment: .topLeading)
-                    .background(TimelineScrubber(model: model, cell: cell))
+                    .background(TimelineScrubber(model: model, cell: cell, lanes: lanes(rows, from: above)))
                     .background(GeometryReader { g in
                         let f = g.frame(in: .named("tracks"))
                         Color.clear.preference(key: ScrollOffsetKey.self, value: CGPoint(x: max(0, -f.minX), y: max(0, -f.minY)))
@@ -210,6 +246,7 @@ struct TimelineTracks: View {
     private func effectName(_ owner: EffectOwner, _ effect: Effect) -> some View {
         var place = "Whole picture"
         if case .layer(let id) = owner, let i = model.document.index(of: id) { place = model.document.layers[i].name }
+        if case .group(let id) = owner, let g = model.document.group(id) { place = g.name }
         return HStack(spacing: 7) {
             Image(systemName: effect.kind.symbol).font(.footnote).foregroundStyle(Theme.accent).frame(width: 18)
             VStack(alignment: .leading, spacing: 0) {
@@ -290,8 +327,40 @@ struct TimelineTracks: View {
         }
     }
 
+    private func groupName(_ g: LayerGroup) -> some View {
+        let isActive = g.id == model.activeGroupID && !model.editsCamera
+        return HStack(spacing: 4) {
+            Button { model.toggleOpen(g.id) } label: {
+                Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold)).foregroundStyle(Theme.dim)
+                    .rotationEffect(.degrees(g.isOpen ? 90 : 0)).frame(width: 26, height: 40).contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle())
+            .accessibilityLabel(g.isOpen ? "Close \(g.name)" : "Open \(g.name)")
+            Image(systemName: g.isOpen ? "folder" : "folder.fill").font(.footnote).foregroundStyle(g.label == 0 ? Theme.accent : Theme.labels[min(g.label, Theme.labels.count - 1)])
+            Text(g.name).font(.footnote.weight(.semibold)).lineLimit(1)
+            Spacer(minLength: 0)
+            if g.isLocked { Image(systemName: "lock.fill").font(.caption2).foregroundStyle(Theme.dim) }
+            IconButton(title: g.isVisible ? "Hide \(g.name)" : "Show \(g.name)", symbol: g.isVisible ? "eye" : "eye.slash", size: 30) {
+                model.editGroup(g.id, "Show or Hide Group") { $0.isVisible.toggle() }
+            }
+        }
+        .padding(.leading, 2).padding(.trailing, 4)
+        .frame(width: Self.names, height: Self.height(g.motion))
+        .background(isActive ? Theme.accent.opacity(0.18) : Color.white.opacity(0.04))
+        .overlay(alignment: .bottom) { Theme.line.frame(height: 1) }
+        .contentShape(Rectangle())
+        .onTapGesture { model.activate(MotionTarget.group(g.id)) }
+        .contextMenu {
+            Button("Select Its Drawings", systemImage: "checkmark.circle") { model.startPicking(); model.pickAll(in: model.document.members(of: g.id)) }
+            Button("Duplicate Group", systemImage: "plus.square.on.square") { model.duplicateGroup(g.id) }
+            Button("Ungroup", systemImage: "folder.badge.minus") { model.ungroup(g.id) }
+            if !(g.motion?.isEmpty ?? true) { Button("Delete All Movement Keys", systemImage: "diamond", role: .destructive) { model.deleteAllKeys(of: .group(g.id)) } }
+            Button("Delete Group and Layers", systemImage: "trash", role: .destructive) { model.deleteGroup(g.id) }
+        }
+    }
+
     private func name(_ layer: AnimLayer) -> some View {
-        let isActive = layer.id == model.activeLayerID && !model.editsCamera
+        let isActive = layer.id == model.activeLayerID && !model.editsCamera && model.activeGroupID == nil
         return HStack(spacing: 7) {
             RoundedRectangle(cornerRadius: 2).fill(Theme.labels[min(layer.label, Theme.labels.count - 1)]).frame(width: 4, height: 24)
             Text(layer.name).font(.footnote.weight(isActive ? .semibold : .regular)).lineLimit(1)
@@ -302,13 +371,15 @@ struct TimelineTracks: View {
                 model.editLayer(layer.id, "Show or Hide Layer") { $0.isVisible.toggle() }
             }
         }
-        .padding(.leading, 10).padding(.trailing, 4)
+        .padding(.leading, layer.group == nil ? 10 : 24).padding(.trailing, 4)
         .frame(width: Self.names, height: Self.height(layer))
         .background(isActive ? Theme.accent.opacity(0.18) : .clear)
         .overlay(alignment: .bottom) { Theme.line.frame(height: 1) }
         .contentShape(Rectangle())
         .onTapGesture { model.activate(MotionTarget.layer(layer.id)) }
         .contextMenu {
+            Button("Select Its Drawings", systemImage: "checkmark.circle") { model.startPicking(); model.pickAll(in: [layer]) }
+            GroupMenu(model: model, layer: layer)
             Button("Duplicate Layer", systemImage: "plus.square.on.square") { model.duplicateLayer(layer.id) }
             if !(layer.motion?.isEmpty ?? true) {
                 Button("Delete All Movement Keys", systemImage: "diamond", role: .destructive) { model.deleteAllKeys(of: .layer(layer.id)) }
@@ -421,9 +492,9 @@ private struct TrackRow: View {
                     model.activate(MotionTarget.layer(layer.id))
                     model.go(to: Int(tap.location.x / cell))
                 })
-            ForEach(layer.exposures.filter { $0.end >= visible.lowerBound && $0.start <= visible.upperBound }) { e in
+            // One being carried has to stay, or its touch would end with it.
+            ForEach(layer.exposures.filter { ($0.end >= visible.lowerBound && $0.start <= visible.upperBound) || model.carriedFrom[$0.id] != nil }) { e in
                 ExposureBlock(model: model, layer: layer, exposure: e, cell: cell)
-                    .offset(x: CGFloat(e.start) * cell)
             }
         }
         .frame(width: width, height: TimelineTracks.row, alignment: .topLeading)
@@ -435,7 +506,7 @@ private struct TrackRow: View {
         }
         .frame(height: TimelineTracks.height(layer), alignment: .top)
         .overlay(alignment: .bottom) { Theme.line.frame(height: 1) }
-        .opacity(layer.isVisible ? 1 : 0.4)
+        .opacity(model.document.isShown(layer) ? 1 : 0.4)
     }
 }
 
@@ -520,7 +591,130 @@ private struct KeyMark: View {
     }
 }
 
-/// One drawing. Tap to go to it, press and drag to move it, drag its right edge to change its hold.
+/// A group's own strip: what its layers hold, in short, and the keys that move them all.
+private struct GroupRow: View {
+    let model: StudioModel
+    let group: LayerGroup
+    let cell: Double
+    let visible: ClosedRange<Int>
+    let width: CGFloat
+
+    var body: some View {
+        let layers = Array(model.document.members(of: group.id).reversed())
+        let isPicked = { (e: Exposure) in model.pickedDrawings.contains(e.id) }
+        ZStack(alignment: .topLeading) {
+            Color.white.opacity(0.045)
+            Canvas { context, size in
+                let lane = min(8, (size.height - 14) / Double(max(1, layers.count)))
+                let top = (size.height - lane * Double(layers.count)) / 2
+                for (i, l) in layers.enumerated() {
+                    let color = Theme.labels[min(l.label, Theme.labels.count - 1)]
+                    for e in l.exposures where e.end >= visible.lowerBound && e.start <= visible.upperBound {
+                        let bar = CGRect(x: Double(e.start) * cell + 1, y: top + lane * Double(i) + 0.75, width: max(2, Double(e.length) * cell - 2), height: max(1.5, lane - 1.5))
+                        context.fill(Path(roundedRect: bar, cornerRadius: min(2.5, bar.height / 2)), with: .color(isPicked(e) ? Theme.accent : color.opacity(model.document.isShown(l) ? 0.8 : 0.3)))
+                    }
+                }
+            }
+            .allowsHitTesting(false)
+        }
+        .frame(width: width, height: TimelineTracks.row)
+        .contentShape(Rectangle())
+        .gesture(SpatialTapGesture().onEnded { tap in
+            model.stop()
+            if model.picksDrawings { model.pickAll(in: layers); return }
+            model.activate(MotionTarget.group(group.id))
+            model.go(to: Int(tap.location.x / cell))
+        })
+        .accessibilityElement()
+        .accessibilityLabel("Drawings in \(group.name)")
+        .overlay(alignment: .topLeading) {
+            if let motion = group.motion, !motion.isEmpty {
+                KeyRow(model: model, target: .group(group.id), motion: motion, cell: cell, width: width, height: TimelineTracks.keys).offset(y: TimelineTracks.row)
+            }
+        }
+        .frame(height: TimelineTracks.height(group.motion), alignment: .top)
+        .overlay(alignment: .bottom) { Theme.line.frame(height: 1) }
+        .opacity(group.isVisible ? 1 : 0.4)
+    }
+}
+
+/// Where a drawing sits. One being carried stays right under the finger; the others slide.
+private struct Place: ViewModifier {
+    let model: StudioModel
+    let x: CGFloat
+    let from: CGFloat?
+    func body(content: Content) -> some View {
+        content.offset(x: from.map { $0 + model.carriedBy } ?? x).transaction { if from != nil { $0.animation = nil } }
+    }
+}
+
+private struct MarqueeBox: View {
+    let model: StudioModel
+    var body: some View {
+        if let b = model.marquee {
+            RoundedRectangle(cornerRadius: 4).fill(Theme.accent.opacity(0.16))
+                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.accent, lineWidth: 1.5))
+                .frame(width: b.width, height: b.height).offset(x: b.minX, y: b.minY).allowsHitTesting(false)
+        }
+    }
+}
+
+/// What can be done with the picked drawings, in place of the single-drawing buttons.
+private struct PickBar: View {
+    let model: StudioModel
+
+    var body: some View {
+        let count = model.pickedCount
+        HStack(spacing: 2) {
+            Text(count == 0 ? "Tap or swipe drawings" : (count == 1 ? "1 drawing" : "\(count) drawings"))
+                .font(.subheadline.weight(.semibold)).monospacedDigit().lineLimit(1).contentTransition(.numericText()).padding(.trailing, 6)
+                .accessibilityIdentifier("pickedCount")
+            Group {
+                Menu {
+                    Section("Play them again after themselves") {
+                        ForEach([1, 2, 3, 5, 10, 20], id: \.self) { n in Button(n == 1 ? "Once More" : "\(n) More Times") { model.repeatPicked(n) } }
+                    }
+                } label: { icon("repeat") }
+                .accessibilityLabel("Repeat cycle")
+                IconButton(title: "Duplicate drawings", symbol: "plus.square.on.square", size: 38) { model.duplicatePicked() }
+                IconButton(title: "Copy drawings", symbol: "doc.on.doc", size: 38) { model.copyPicked() }
+                IconButton(title: "Hold each one frame less", symbol: "minus", size: 38) { model.holdPicked(by: -1) }
+                IconButton(title: "Hold each one frame longer", symbol: "arrow.right.to.line", size: 38) { model.holdPicked(by: 1) }
+                IconButton(title: "Delete drawings", symbol: "trash", size: 38) { model.deletePicked() }.keyboardShortcut(.delete, modifiers: [])
+            }
+            .disabled(count == 0)
+            .opacity(count == 0 ? 0.35 : 1)
+            Menu {
+                Section("Select") {
+                    Button("Everything on This Layer", systemImage: "square.stack") { model.activeLayer.map { model.pickAll(in: [$0]) } }
+                    if let g = model.activeLayer?.group { Button("Everything in This Group", systemImage: "folder") { model.pickAll(in: model.document.members(of: g)) } }
+                    Button("This Layer From Here On", systemImage: "arrow.right.to.line") { model.activeLayer.map { model.pickAll(in: [$0], fromPlayhead: true) } }
+                    Button("All Layers From Here On", systemImage: "arrow.right.to.line.compact") { model.pickAll(in: model.document.layers, fromPlayhead: true) }
+                    Button("Nothing", systemImage: "circle") { model.pickedDrawings = [] }.disabled(count == 0)
+                }
+                Section {
+                    Menu("Retime") { ForEach(1...4, id: \.self) { n in Button(["On Ones", "On Twos", "On Threes", "On Fours"][n - 1]) { model.retimePicked(n) } } }.disabled(count == 0)
+                    Button("Reverse Order", systemImage: "arrow.uturn.backward") { model.reversePicked() }.disabled(count < 2)
+                    Button("Paste Drawings", systemImage: "doc.on.clipboard") { model.pasteRun() }.disabled(!model.hasCopiedDrawing || model.copiedRun == nil)
+                    Button("Delete and Leave Gap", systemImage: "rectangle.dashed", role: .destructive) { model.deletePicked(leavingGap: true) }.disabled(count == 0)
+                }
+            } label: { icon("ellipsis") }
+            .accessibilityLabel("Selection options")
+            Button { model.smoothly { model.picksDrawings = false } } label: {
+                Text("Done").font(.subheadline.weight(.semibold)).padding(.horizontal, 14).frame(height: 36)
+                    .foregroundStyle(Theme.onAccent).background(Theme.accent, in: RoundedRectangle(cornerRadius: 9))
+            }
+            .buttonStyle(PressStyle())
+            .accessibilityLabel("Done selecting")
+        }
+    }
+
+    private func icon(_ symbol: String) -> some View {
+        Image(systemName: symbol).font(.system(size: 16, weight: .medium)).foregroundStyle(Theme.text).frame(width: 38, height: 38).contentShape(Rectangle())
+    }
+}
+
+/// One drawing. Tap to go to it, press and drag to move it, drag either end to change how long it holds.
 private struct ExposureBlock: View {
     let model: StudioModel
     let layer: AnimLayer
@@ -528,13 +722,13 @@ private struct ExposureBlock: View {
     let cell: Double
     /// The end being dragged: true for the start.
     @State private var held: Bool?
-    @State private var shift = 0.0
-    @State private var isLifted = false
     @State private var showsMenu = false
 
     var body: some View {
-        let isActive = layer.id == model.activeLayerID && exposure.contains(model.currentFrame)
-        let length = exposure.length, hasHandles = (isActive || held != nil) && !layer.isLocked && !isLifted && layer.colors == nil
+        let from = model.carriedFrom[exposure.id], isLifted = from != nil
+        let isPicked = model.pickedDrawings.contains(exposure.id), canPick = model.document.canPick(layer)
+        let isActive = !model.picksDrawings && layer.id == model.activeLayerID && exposure.contains(model.currentFrame)
+        let length = exposure.length, hasHandles = (isActive || held != nil) && canPick && !isLifted && !model.picksDrawings
         let shape = RoundedRectangle(cornerRadius: min(6, cell / 4))
         shape.fill(Color(white: 0.86))
             .overlay(alignment: .leading) {
@@ -558,20 +752,32 @@ private struct ExposureBlock: View {
             }
             .frame(width: max(3, CGFloat(length) * cell - 2), height: TimelineTracks.row - 8)
             .padding(.vertical, 4).padding(.horizontal, 1)
+            .overlay {
+                if isPicked {
+                    shape.fill(Theme.accent.opacity(0.38)).overlay(shape.strokeBorder(Theme.accent, lineWidth: 3)).padding(.vertical, 4).padding(.horizontal, 1)
+                        .overlay(alignment: .topTrailing) {
+                            if cell * Double(length) > 20 {
+                                Image(systemName: "checkmark.circle.fill").font(.system(size: 14, weight: .bold)).symbolRenderingMode(.palette).foregroundStyle(Theme.onAccent, Theme.accent).padding(.top, 7).padding(.trailing, 4)
+                            }
+                        }
+                        .transition(.opacity)
+                }
+            }
+            .animation(.snappy(duration: 0.15), value: isPicked)
+            .opacity(model.picksDrawings && !canPick ? 0.45 : 1)
             .contentShape(Rectangle())
-            .offset(x: shift)
             .scaleEffect(isLifted ? 1.06 : 1)
             .shadow(color: .black.opacity(isLifted ? 0.5 : 0), radius: 8, y: 4)
             .animation(.snappy(duration: 0.15), value: isLifted)
             .gesture(SpatialTapGesture().onEnded { tap in
                 model.stop()
+                if model.picksDrawings { model.togglePick(exposure.id, in: layer); return }
                 model.activate(MotionTarget.layer(layer.id))
                 model.go(to: exposure.start + min(exposure.length - 1, max(0, Int(tap.location.x / cell))))
             })
-            .modifier(HoldToMove(model: model, cell: cell, isLocked: layer.isLocked, shift: $shift, isLifted: $isLifted, move: { by in
-                model.moveExposure(exposure.id, in: layer.id, toFrame: by > 0 ? exposure.end - 1 + by : exposure.start + by)
-            }, menu: { showsMenu = true }))
+            .modifier(HoldToCarry(model: model, hold: isPicked ? 0.12 : 0.3, carried: { model.carried(with: exposure.id, in: layer) }, menu: { showsMenu = true }))
             .confirmationDialog("Drawing at Frame \(exposure.start + 1)", isPresented: $showsMenu, titleVisibility: .visible) {
+                if canPick { Button(isPicked ? "Deselect" : "Select") { if model.picksDrawings { model.togglePick(exposure.id, in: layer) } else { model.startPicking([exposure.id]) } } }
                 Button("Duplicate") {
                     model.activate(MotionTarget.layer(layer.id))
                     model.go(to: exposure.start)
@@ -582,10 +788,11 @@ private struct ExposureBlock: View {
             }
             .accessibilityElement()
             .accessibilityLabel((layer.mouth(of: exposure).map { "\($0.title) mouth" } ?? "Drawing") + " at frame \(exposure.start + 1), held for \(exposure.length)")
-            .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAddTraits(isActive || isPicked ? [.isButton, .isSelected] : .isButton)
             // On top of everything above, so touching it can't tap, lift or move the drawing.
             .overlay(alignment: .trailing) { if hasHandles { handle(isStart: false) } }
             .overlay(alignment: .leading) { if hasHandles { handle(isStart: true) } }
+            .modifier(Place(model: model, x: CGFloat(exposure.start) * cell, from: from.map { CGFloat($0) * cell }))
             .zIndex(isLifted || held != nil ? 2 : (isActive ? 1 : 0))
     }
 

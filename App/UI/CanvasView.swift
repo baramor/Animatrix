@@ -345,16 +345,25 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     private func poseCorners() -> [CGPoint]? {
         guard isMoving else { return nil }
         if case .camera = model.motionTarget { return cameraCorners() }
+        func corners(_ b: CGRect) -> [CGPoint] { [CGPoint(x: b.minX, y: b.minY), CGPoint(x: b.maxX, y: b.minY), CGPoint(x: b.maxX, y: b.maxY), CGPoint(x: b.minX, y: b.maxY)].map { $0.applying(art) } }
+        if let g = model.activeGroupID { return model.groupBox(g).map(corners) }
         guard let drawing = model.activeExposure?.drawing else { return nil }
         if model.isVector { boxCache = nil }
         // Finding the painted area is slow, so only repeat it when the drawing changes.
         let revision = model.renderer.revision
         if boxCache?.drawing != drawing || boxCache?.tiles != revision { boxCache = (drawing, revision, model.drawingBounds(drawing)) }
         guard let b = boxCache?.box else { return nil }
-        return [CGPoint(x: b.minX, y: b.minY), CGPoint(x: b.maxX, y: b.minY), CGPoint(x: b.maxX, y: b.maxY), CGPoint(x: b.minX, y: b.maxY)].map { $0.applying(art) }
+        return corners(b)
     }
 
-    /// Where the target turns and scales, on the page.
+    /// What a pose is measured in, to view points: the page, or the inside of a moved group for a layer in one.
+    private var poseView: CGAffineTransform {
+        guard case .layer = model.motionTarget, let g = model.activeLayer?.group else { return view }
+        return CGAffineTransform(model.document.groupMatrix(g, at: Double(model.currentFrame))).concatenating(view)
+    }
+    private func posePoint(_ p: CGPoint) -> CGPoint { p.applying(poseView.inverted()) }
+
+    /// Where the target turns and scales, in pose points.
     private func pivotPoint(at frame: Double? = nil) -> CGPoint {
         let pose = model.motion(of: model.motionTarget).pose(at: frame ?? Double(model.currentFrame))
         let p = model.restingPivot
@@ -365,8 +374,8 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     private func updateMotionMarks() {
         for l in [trail, trailDots, trailKeys, pivotMark] { l.path = nil }
         guard isMoving else { return }
-        if case .layer = model.motionTarget, model.activeExposure != nil {
-            let c = pivotPoint().applying(view)
+        if !model.motionTarget.isCamera, model.activeGroupID.map({ model.groupBox($0) != nil }) ?? (model.activeExposure != nil) {
+            let c = pivotPoint().applying(poseView)
             let p = CGMutablePath()
             p.addEllipse(in: CGRect(x: c.x - 7, y: c.y - 7, width: 14, height: 14))
             for (dx, dy) in [(11.0, 0.0), (0, 11)] {
@@ -377,7 +386,8 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         }
         let keys = model.motion(of: model.motionTarget).keys
         guard model.showsTrail, let first = keys.first?.frame, let last = keys.last?.frame, last > first, last - first < 5000 else { return }
-        let points = (first...last).map { pivotPoint(at: Double($0)).applying(view) }
+        let page = poseView
+        let points = (first...last).map { pivotPoint(at: Double($0)).applying(page) }
         let line = CGMutablePath()
         line.addLines(between: points)
         trail.path = line
@@ -390,7 +400,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
             model.show("Nothing is drawn here to move.")
             return
         }
-        let c = pagePoint(p), pivot = pivotPoint()
+        let c = posePoint(p), pivot = pivotPoint()
         func near(_ q: CGPoint) -> Bool { hypot(q.x - p.x, q.y - p.y) < 26 }
         var isCamera = false
         if case .camera = model.motionTarget { isCamera = true }
@@ -398,7 +408,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
             action = .turnPose(center: pivot, last: c)
         } else if corners.contains(where: near) {
             action = .scalePose(center: pivot, last: c)
-        } else if !isCamera && near(pivot.applying(view)) {
+        } else if !isCamera && near(pivot.applying(poseView)) {
             action = .movePivot
         } else {
             action = .movePose(last: c)
@@ -667,11 +677,11 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
             }
         case .pick: model.pickColor(at: pagePoint(last.preciseLocation(in: self)))
         case .movePose(let from):
-            let q = pagePoint(last.preciseLocation(in: self))
+            let q = posePoint(last.preciseLocation(in: self))
             action = .movePose(last: q)
             model.setPose { $0.x += q.x - from.x; $0.y += q.y - from.y }
         case .scalePose(let center, let from):
-            let q = pagePoint(last.preciseLocation(in: self))
+            let q = posePoint(last.preciseLocation(in: self))
             let old = hypot(from.x - center.x, from.y - center.y), new = hypot(q.x - center.x, q.y - center.y)
             guard old > 1, new > 2 else { return }
             action = .scalePose(center: center, last: q)
@@ -680,7 +690,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
             if case .camera = model.motionTarget { k = old / new }
             model.setPose { $0.scaleX *= k; $0.scaleY *= k }
         case .turnPose(let center, let from):
-            let q = pagePoint(last.preciseLocation(in: self))
+            let q = posePoint(last.preciseLocation(in: self))
             action = .turnPose(center: center, last: q)
             let d = atan2(q.y - center.y, q.x - center.x) - atan2(from.y - center.y, from.x - center.x)
             let degrees = Double(atan2(sin(d), cos(d))) * 180 / Double.pi

@@ -140,7 +140,7 @@ extension StudioModel {
         guard marks.contains(where: { $0.mouth != .rest }) else { show("No speech was found in that sound."); return }
         let end = clip.end(fps)
         if let i = activeLayerIndex, document.layers[i].mouths != nil {
-            guard !document.layers[i].isLocked else { show("“\(document.layers[i].name)” is locked."); return }
+            guard !document.isLocked(document.layers[i]) else { show("“\(document.layers[i].name)” is locked."); return }
             edit("Lip-Sync") { $0.layers[i].setMouths(marks, from: clip.start, to: end) }
         } else {
             addMouthLayer(marks, from: clip.start, to: end)
@@ -150,7 +150,7 @@ extension StudioModel {
 
     func setMouth(_ m: Mouth) {
         guard let i = activeLayerIndex, document.layers[i].mouths != nil else { return }
-        if document.layers[i].isLocked { show("“\(document.layers[i].name)” is locked."); return }
+        if document.isLocked(document.layers[i]) { show("“\(document.layers[i].name)” is locked."); return }
         stop()
         let frame = currentFrame, length = newDrawingLength
         edit("Mouth Shape") { $0.layers[i].setMouth(m, at: frame, defaultLength: length) }

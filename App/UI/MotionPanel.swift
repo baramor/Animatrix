@@ -9,7 +9,7 @@ struct MotionPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Picker("Animate", selection: $model.editsCamera) {
-                Text(model.activeLayer?.name ?? "Layer").tag(false)
+                Text(model.activeGroup?.name ?? model.activeLayer?.name ?? "Layer").tag(false)
                 Text("Camera").tag(true)
             }
             .pickerStyle(.segmented)
@@ -40,6 +40,7 @@ struct MotionPanel: View {
         }
         if motion.isEmpty {
             Text(isCamera ? "Pick the Move tool and drag the camera's frame, or change a value below. Then go to another frame and move it again."
+                          : model.activeGroupID != nil ? "Pick the Move tool and drag: everything in the group moves as one. Then go to another frame and move it again."
                           : "Pick the Move tool and drag the drawing, or change a value below. Then go to another frame and move it again.")
                 .font(.caption).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
         }

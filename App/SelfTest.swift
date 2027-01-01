@@ -215,6 +215,135 @@ enum SelfTest {
     }
 
     /// Filling past gaps, under the lines and through many drawings.
+    /// Groups as one picture, and several drawings changed at once.
+    private static func groupsAndPicks(_ check: (String, Bool, String) -> Void) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("selftest-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root), film = AnimDocument.new(name: "Groups", width: 600, height: 400, fps: 12)
+        try store.save(film, changed: [:], codecTag: 1)
+        let m = try StudioModel(loaded: store.load(film.id, codecTag: 1), store: store), r = m.renderer
+        func ink(_ x: Int, _ y: Int, _ frame: Int = 0) -> [Int] { r.pixels(m.document, frame: frame, activeLayer: m.activeLayerID)[((y * 600 + x) * 4)..<((y * 600 + x) * 4 + 4)].map(Int.init) }
+        func near(_ a: [Int], _ b: [Int], _ slack: Int = 4) -> Bool { zip(a, b).allSatisfy { abs($0 - $1) <= slack } }
+        func square(_ x: Double, _ y: Double, _ side: Double, _ color: RGBA) -> VectorArt {
+            VectorArt(shapes: [VShape(nodes: [(0.0, 0.0), (side, 0), (side, side), (0, side)].map { VNode(x: x + $0.0, y: y + $0.1, isCorner: true) }, isClosed: true, fill: .color(color))])
+        }
+        let red = RGBA(r: 1, g: 0, b: 0), blue = RGBA(r: 0, g: 0, b: 1), white = [255, 255, 255, 255]
+        // A red square with a blue one over its corner, on two layers, and a plain layer above.
+        let first = m.activeLayerID
+        for color in [red, blue] {
+            if color == blue { m.addLayer() }
+            let art = color == red ? square(100, 100, 100, red) : square(150, 150, 100, blue)
+            m.newDrawingLength = 4
+            m.paint("Square") { id in r.paintArt(art, into: id); return nil }
+            if m.activeExposure == nil {
+                let id = UUID()
+                r.paintArt(art, into: id)
+                m.editActive("Square") { _ = $0.addDrawing(id, at: 0, length: 4) }
+            }
+        }
+        let second = m.activeLayerID
+        m.addLayer()
+        let above = m.activeLayerID
+        check("squares are drawn", near(ink(120, 120), [255, 0, 0, 255]) && near(ink(220, 220), [0, 0, 255, 255]), "\(ink(120, 120)) \(ink(220, 220))")
+        let apart = r.pixels(m.document, frame: 0)
+        m.makeGroup([first, second])
+        guard let group = m.activeGroupID else { check("group is made", false, ""); return }
+        check("grouping changes nothing you see", r.pixels(m.document, frame: 0) == apart && m.document.members(of: group).count == 2, "")
+        // A fade treats the group as one picture, so the red doesn't show through the blue.
+        m.editGroup(group, "Fade") { $0.opacity = 0.5 }
+        check("group fades as one", near(ink(175, 175), [127, 127, 255, 255]) && near(ink(120, 120), [255, 127, 127, 255]), "\(ink(175, 175)) \(ink(120, 120))")
+        for active in [first, second, above] {
+            m.activate(active)
+            let kept = (0..<3).map { _ in r.pixels(m.document, frame: 0, activeLayer: active) }
+            r.forgetUnder()
+            let fresh = r.pixels(m.document, frame: 0)
+            check("kept pictures match with groups", kept.allSatisfy { $0 == fresh }, "")
+        }
+        m.editGroup(group, "Fade") { $0.opacity = 1 }
+        // Movement keys on the group carry both, on top of a layer's own.
+        m.activate(MotionTarget.group(group))
+        m.tool = .move
+        m.go(to: 0)
+        m.toggleKey()
+        m.go(to: 3)
+        m.setPose(live: false) { $0.x = 200 }
+        check("a moved group takes its layers along", near(ink(320, 120, 3), [255, 0, 0, 255]) && near(ink(420, 220, 3), [0, 0, 255, 255]) && near(ink(120, 120, 3), white) && near(ink(120, 120, 0), [255, 0, 0, 255]), "\(ink(320, 120, 3))")
+        check("the group has the keys", m.document.group(group)?.motion?.keys.count == 2 && m.document.layers.allSatisfy { $0.motion == nil }, "")
+        m.activate(first)
+        m.tool = .move
+        m.setPose(live: false) { $0.y = 100 }
+        check("a layer still moves by itself", near(ink(320, 280, 3), [255, 0, 0, 255]) && near(ink(420, 220, 3), [0, 0, 255, 255]), "\(ink(320, 280, 3))")
+        m.undo()
+        // Effects on the whole group.
+        m.activate(MotionTarget.group(group))
+        m.addEffect(.outline)
+        check("effects go on the group", m.document.group(group)?.effects?.count == 1 && m.document.layers.allSatisfy { $0.effects == nil }, "")
+        m.go(to: 0)
+        let edge = ink(200, 149), inside = ink(150, 190)
+        check("the outline runs around both, not between", near(edge, ink(200, 149)) && near(inside, [0, 0, 255, 255], 30) && !near(ink(98, 150), white, 30), "\(inside) \(ink(98, 150))")
+        m.undo()
+        // One skeleton for the group.
+        m.addPersonRig()
+        let rig = m.document.group(group)?.rig
+        check("the group's rig reaches its layers", rig != nil && m.activeRig?.id == rig && m.document.members(of: group).allSatisfy { $0.rig == rig } && m.document.layers.last?.rig == nil, "")
+        m.tool = .pose
+        if let hips = m.activeRig?.bones.first(where: { $0.parent == nil }) { m.setRigPose(live: false) { _, p in var p = p; p[hips.id].x = 120; return p } }
+        check("posing it moves every layer", near(ink(220, 120), [255, 0, 0, 255], 12) && near(ink(340, 220), [0, 0, 255, 255], 12), "\(ink(220, 120)) \(ink(340, 220))")
+        m.setBends(second, with: nil)
+        check("a layer can opt out", near(ink(340, 220), white) && near(ink(220, 220), [0, 0, 255, 255]), "\(ink(340, 220))")
+        m.undo()
+        m.leaveRig()
+        check("removing it clears the group", m.document.usedRigs.isEmpty && near(ink(120, 120), [255, 0, 0, 255]), "")
+        // A copy is its own.
+        m.duplicateGroup(group)
+        check("a duplicated group stands alone", m.document.allGroups.count == 2 && m.document.layers.count == 5 && m.activeGroupID != group && Set(m.document.layers.flatMap(\.exposures).map(\.drawing)).count == 4 + (m.document.layers.last?.exposures.count ?? 0), "\(m.document.layers.map(\.name))")
+        m.deleteGroup(m.activeGroupID!)
+        check("deleting a group takes its layers", m.document.layers.count == 3 && m.activeGroupID == nil, "")
+        m.editGroup(group, "Hide") { $0.isVisible = false }
+        m.activate(first)
+        check("hiding a group hides its layers", near(ink(120, 120), white) && !m.canPaint(), "")
+        m.undo()
+        m.ungroup(group)
+        check("ungrouped layers stay where they were", m.document.groups == nil && near(ink(320, 120, 3), [255, 0, 0, 255]) && near(ink(420, 220, 3), [0, 0, 255, 255]), "\(ink(320, 120, 3))")
+
+        // Several drawings at once.
+        m.activate(above)
+        m.editActive("Setup") { l in l.exposures = (0..<5).map { Exposure(drawing: UUID(), start: $0 * 2, length: 2) } }
+        func starts() -> [Int] { m.document.layers.last!.exposures.map(\.start) }
+        func order(_ was: [Exposure]) -> [Int] { m.document.layers.last!.exposures.compactMap { e in was.firstIndex { $0.drawing == e.drawing } } }
+        let was = m.activeLayer!.exposures
+        m.startPicking([was[1].id, was[2].id])
+        m.beginCarry(m.pickedDrawings)
+        for step in 1...9 { m.carry(by: Double(step) * 10, cell: 22) }
+        check("carried drawings push through the others", order(was) == [0, 3, 4, 1, 2], "\(order(was)) \(starts())")
+        m.carry(by: 44, cell: 22)
+        check("going back undoes the pushing", order(was) == [0, 3, 1, 2, 4] && starts() == [0, 2, 4, 6, 8], "\(order(was)) \(starts())")
+        m.cancelCarry()
+        check("a cancelled carry leaves no trace", m.activeLayer!.exposures == was && m.carriedFrom.isEmpty, "")
+        m.beginCarry(m.pickedDrawings)
+        m.carry(by: 300, cell: 22)
+        m.endCarry()
+        check("carrying far leaves them there", starts() == [0, 6, 8, 16, 18], "\(starts())")
+        m.undo()
+        check("one undo puts all of them back", m.activeLayer!.exposures == was, "")
+        m.repeatPicked(3)
+        check("picked drawings repeat as a cycle", order(was) == [0, 1, 2, 1, 2, 1, 2, 1, 2, 3, 4] && m.pickedCount == 2, "\(order(was))")
+        m.undo()
+        m.duplicatePicked()
+        check("duplicates are picked and separate", m.activeLayer!.exposures.count == 7 && m.pickedDrawings.isDisjoint(with: was.map(\.id)) && Set(m.activeLayer!.exposures.map(\.drawing)).count == 7, "")
+        m.copyPicked()
+        m.go(to: 0)
+        m.pasteDrawing()
+        check("pasting a run puts it after the drawing here", m.activeLayer!.exposures.count == 9 && m.pickedCount == 2 && m.activeLayer!.exposures[1...2].allSatisfy { m.pickedDrawings.contains($0.id) } && m.currentFrame == 2, "\(starts())")
+        m.deletePicked()
+        check("deleting closes the gap", m.activeLayer!.exposures.count == 7 && starts() == [0, 2, 4, 6, 8, 10, 12] && m.pickedCount == 0 && m.picksDrawings, "\(starts())")
+        m.pickAll(in: m.document.layers)
+        check("everything can be picked", m.pickedCount == m.document.layers.flatMap(\.exposures).count, "")
+        m.picksDrawings = false
+        check("done clears the picks", m.pickedDrawings.isEmpty, "")
+        m.newDrawingLength = 2
+    }
+
     private static func fills(_ check: (String, Bool, String) -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("selftest-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root); Settings.save(true, "fillsUnder"); Settings.save(StudioModel.FillScope.one, "fillScope") }
@@ -1300,6 +1429,7 @@ enum SelfTest {
 
             try studioTools(check)
             try await fills(check)
+            try await groupsAndPicks(check)
 
             // Playback keeps to the clock.
             // Starting and stopping quickly is what trips up audio hardware.

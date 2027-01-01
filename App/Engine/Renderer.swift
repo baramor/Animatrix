@@ -679,11 +679,13 @@ final class Renderer {
         defer { borrowed.forEach(pool.give) }
         var target = ping, spare = pong
         // While one layer is being worked on, everything under it stays the same, so it is put together once and kept.
-        let below = space.isIdentity ? activeLayer.flatMap { doc.index(of: $0) } ?? 0 : 0
+        // Inside a group that gets its own page, that means everything under the group.
+        var below = space.isIdentity ? activeLayer.flatMap { doc.index(of: $0) } ?? 0 : 0
+        if below > 0, let g = doc.group(of: doc.layers[below]), doc.isolates(g, at: Double(frame), effects: effects) { below = doc.layers.firstIndex { $0.group == g.id } ?? below }
         var underKey: UnderKey?, isKept = false, keepsNow = false
         if below > 1, doc.layers[..<below].allSatisfy({ $0.id != liveLayer && $0.id != liveMask && $0.id != vectorSketch?.layer }) {
             let layers = Array(doc.layers[..<below])
-            let key = UnderKey(layers: layers, art: layers.map { l in l.exposure(at: frame).flatMap { doc.vectors[$0.drawing] } }, rigs: doc.rigs, frame: frame, fps: doc.fps,
+            let key = UnderKey(layers: layers, groups: doc.groups, art: layers.map { l in l.exposure(at: frame).flatMap { doc.vectors[$0.drawing] } }, rigs: doc.rigs, frame: frame, fps: doc.fps,
                                background: background && !doc.transparentBackground ? doc.background : nil, effects: effects, restingRig: restingRig, revision: revision)
             isKept = key == under?.key && under?.isFilled == true
             // Copying costs a little, so wait until the same picture is asked for twice.
@@ -716,13 +718,45 @@ final class Renderer {
                 if isKept, spare === under?.texture { spare = pong }
             }
 
+            // A group with effects, a fade or a blend of its own is put together on a separate page first.
+            var open: LayerGroup?, outer = (target, spare)
+            @MainActor func closeGroup() {
+                guard let g = open else { return }
+                open = nil
+                let inner = (target, spare)
+                (target, spare) = outer
+                var picture = inner.0
+                let looks = effects ? (g.effects ?? []).filter(\.isOn).map { $0.at(Double(frame)) }.filter { !$0.doesNothing } : []
+                if !looks.isEmpty {
+                    let moved = looks.contains { $0.kind == .motionBlur } ? doc.travel(group: g, at: Double(frame)) : (x: 0, y: 0)
+                    let runner = EffectRunner(commands: commands, pool: pool, pipelines: effectPipelines, travel: SIMD2(moved.x, moved.y), frame: frame, fps: doc.fps, isPicture: false)
+                    if let t = runner.run(looks, on: picture) {
+                        picture = t
+                        borrowed.append(t)
+                    }
+                }
+                blend(picture, clip: nil, LayerUniforms(opacity: Float(doc.groupOpacity(g, at: Double(frame))), blend: Int32(g.blend.rawValue)))
+                borrowed += [inner.0, inner.1]
+            }
+
             for (i, layer) in doc.layers.enumerated() {
                 if isKept && i < below { continue }
+                if open != nil, open?.id != layer.group { closeGroup() }
                 if keepsNow, i == below, let t = under?.texture {
                     fill(t, from: target, commands)
                     under?.isFilled = true
                 }
-                if let onion, onion.isOn, layer.id == activeLayer, layer.isVisible {
+                guard doc.isShown(layer) else { continue }
+                if open == nil, let g = doc.group(of: layer), doc.isolates(g, at: Double(frame), effects: effects),
+                   let page = pool.take(width, height), let other = pool.take(width, height) {
+                    let blank = MTLRenderPassDescriptor()
+                    clear(blank, page)
+                    commands.makeRenderCommandEncoder(descriptor: blank)?.endEncoding()
+                    outer = (target, spare)
+                    (target, spare) = (page, other)
+                    open = g
+                }
+                if let onion, onion.isOn, layer.id == activeLayer {
                     let near = onionFrames(doc, layer, frame, onion)
                     for (skins, color) in [(near.previous, onion.previousColor), (near.next, onion.nextColor)] {
                         for (step, skin) in skins.enumerated().reversed() {
@@ -734,14 +768,14 @@ final class Renderer {
                     }
                 }
                 let sketch = vectorSketch?.layer == layer.id ? vectorSketch?.texture : nil
-                guard layer.isVisible, layer.opacity > 0 else { continue }
+                guard layer.opacity > 0 else { continue }
                 let source = drawn(doc, layer, frame, space)
                 guard source != nil || sketch != nil else { continue }
                 let fade = layer.motion?.pose(at: Double(frame)).opacity ?? 1
                 var u = LayerUniforms(opacity: Float(layer.opacity * fade), blend: Int32(layer.blend.rawValue))
                 var clip: MTLTexture?
                 if let base = doc.clipBase(of: i) {
-                    guard doc.layers[base].isVisible, let d = drawn(doc, doc.layers[base], frame, space) else { continue }
+                    guard doc.isShown(doc.layers[base]), let d = drawn(doc, doc.layers[base], frame, space) else { continue }
                     clip = d.texture
                     u.clipped = 1
                     u.clipAxes = d.axes
@@ -774,6 +808,7 @@ final class Renderer {
                     blend(sketch, clip: clip, u)
                 }
             }
+            closeGroup()
             // A red film over whatever the mask being painted hides.
             if let editingMask, let l = doc.layers.first(where: { $0.id == editingMask }), let mask = l.mask, let cover = maskPicture(l, mask),
                let at = placement(CGAffineTransform(doc.layerMatrix(l, at: Double(frame))).concatenating(space)) {
@@ -786,6 +821,7 @@ final class Renderer {
     /// Everything the picture under the active layer depends on.
     private struct UnderKey: Equatable {
         var layers: [AnimLayer]
+        var groups: [LayerGroup]?
         var art: [VectorArt?]
         var rigs: [Rig]?
         var frame: Int, fps: Int

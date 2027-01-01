@@ -570,7 +570,7 @@ extension AnimDocument {
     func rigIndex(_ id: UUID?) -> Int? { id.flatMap { id in rigs?.firstIndex { $0.id == id } } }
     func rig(for layer: AnimLayer) -> Rig? { rigIndex(layer.rig).map { rigs![$0] } }
     /// Rigs with at least one layer attached.
-    var usedRigs: [Rig] { (rigs ?? []).filter { r in layers.contains { $0.rig == r.id } } }
+    var usedRigs: [Rig] { (rigs ?? []).filter { r in layers.contains { $0.rig == r.id } || allGroups.contains { $0.rig == r.id } } }
 
     /// Vector artwork bent by its layer's rig.
     func posedArt(_ layer: AnimLayer, at frame: Int) -> VectorArt? {

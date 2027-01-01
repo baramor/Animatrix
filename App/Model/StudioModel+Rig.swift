@@ -21,14 +21,15 @@ extension Rig {
 }
 
 extension StudioModel {
-    var activeRig: Rig? { activeLayer.flatMap { document.rig(for: $0) } }
+    /// The group's rig while a group is picked, otherwise the layer's.
+    var activeRig: Rig? { activeGroup.map { document.rigIndex($0.rig).map { document.rigs![$0] } } ?? activeLayer.flatMap { document.rig(for: $0) } }
     var activeRigPose: RigPose? { activeRig?.pose(at: Double(currentFrame)) }
     var restingRig: UUID? { tool == .bones || tool == .weights || showsRest ? activeRig?.id : nil }
 
     /// Changes the active layer's rig.
     func editRig(_ name: String, live: Bool = false, _ change: (inout Rig) -> Void) {
-        guard let layer = activeLayer, let i = document.rigIndex(layer.rig) else { return }
-        if layer.isLocked { show("“\(layer.name)” is locked."); return }
+        guard let layer = activeLayer, let i = document.rigIndex(activeRig?.id) else { return }
+        if document.isLocked(layer) { show("“\(layer.name)” is locked."); return }
         if live { editLive { change(&$0.rigs![i]) } } else { edit(name) { change(&$0.rigs![i]) } }
     }
 
@@ -36,15 +37,18 @@ extension StudioModel {
 
     private var rigBox: CGRect {
         let page = CGRect(x: 0, y: 0, width: document.width, height: document.height)
+        if let g = activeGroupID { return groupBox(g, anyFrame: true).flatMap { $0.width > 4 && $0.height > 4 ? $0 : nil } ?? page.insetBy(dx: page.width * 0.3, dy: page.height * 0.1) }
         if let d = activeExposure?.drawing, let b = drawingBounds(d), b.width > 4, b.height > 4 { return b }
         return page.insetBy(dx: page.width * 0.3, dy: page.height * 0.1)
     }
 
     private func attach(_ rig: Rig, _ name: String) {
         guard let i = activeLayerIndex else { return }
-        if document.layers[i].isLocked { show("“\(document.layers[i].name)” is locked."); return }
+        if document.isLocked(document.layers[i]) { show("“\(document.layers[i].name)” is locked."); return }
+        let group = activeGroupID
         edit(name) {
             $0.rigs = ($0.rigs ?? []) + [rig]
+            if let group { $0.share(rig.id, in: group); return }
             $0.layers[i].rig = rig.id
             $0.layers[i].rigBones = nil
             $0.layers[i].weights = nil
@@ -54,7 +58,7 @@ extension StudioModel {
     }
 
     func addRig() {
-        attach(Rig(name: activeLayer?.name ?? "Character"), "Add Rig")
+        attach(Rig(name: activeGroup?.name ?? activeLayer?.name ?? "Character"), "Add Rig")
         addsBones = true
     }
 
@@ -67,18 +71,24 @@ extension StudioModel {
     /// Lets the active layer be moved by a rig another layer already uses.
     func joinRig(_ id: UUID) {
         guard let i = activeLayerIndex else { return }
-        edit("Join Rig") { $0.layers[i].rig = id }
+        let group = activeGroupID
+        edit("Join Rig") { if let group { $0.share(id, in: group) } else { $0.layers[i].rig = id } }
         tool = .pose
     }
 
     func leaveRig() {
         guard let i = activeLayerIndex else { return }
+        if let g = activeGroup, let rig = g.rig {
+            edit("Remove Rig From Group") { d in
+                d.editGroup(g.id) { $0.rig = nil }
+                for n in d.layers.indices where d.layers[n].group == g.id && d.layers[n].rig == rig { d.layers[n].dropRig() }
+                d.forgetUnusedRigs()
+            }
+            return
+        }
         edit("Remove Rig From Layer") {
-            $0.layers[i].rig = nil
-            $0.layers[i].rigBones = nil
-            $0.layers[i].weights = nil
-            let used = Set($0.layers.compactMap(\.rig))
-            $0.rigs?.removeAll { !used.contains($0.id) }
+            $0.layers[i].dropRig()
+            $0.forgetUnusedRigs()
         }
     }
 
@@ -121,8 +131,9 @@ extension StudioModel {
 
     /// Which bones may move this layer; empty means all of them.
     func setLayerBones(_ ids: [UUID]) {
-        guard let i = activeLayerIndex else { return }
-        edit("Bones for Layer") { $0.layers[i].rigBones = ids.isEmpty ? nil : ids }
+        setBones(ids, of: activeLayerID)
+    }
+    func setBones(_ ids: [UUID], of layer: UUID) { editLayer(layer, "Bones for Layer") { $0.rigBones = ids.isEmpty ? nil : ids }
     }
 
     // MARK: Posing
@@ -130,7 +141,7 @@ extension StudioModel {
     /// Changes the pose at the playhead, adding a key if there isn't one, and keeps the artwork on screen that long.
     func setRigPose(_ name: String = "Pose", live: Bool = true, _ change: (Rig, RigPose) -> RigPose) {
         guard let rig = activeRig, let layer = activeLayer else { return }
-        if layer.isLocked { show("“\(layer.name)” is locked."); return }
+        if document.isLocked(layer) { show("“\(layer.name)” is locked."); return }
         let frame = currentFrame, pose = change(rig, rig.pose(at: Double(frame)))
         func apply(_ doc: inout AnimDocument) {
             guard let i = doc.rigIndex(rig.id) else { return }
@@ -182,7 +193,7 @@ extension StudioModel {
     /// Lays down a ready-made movement from the playhead on.
     func addMove(_ move: RigLibrary.Move) {
         guard let rig = activeRig, let layer = activeLayer else { return }
-        if layer.isLocked { show("“\(layer.name)” is locked."); return }
+        if document.isLocked(layer) { show("“\(layer.name)” is locked."); return }
         let start = currentFrame, new = RigLibrary.keys(move, for: rig, start: start, fps: document.fps)
         guard new.contains(where: { !$0.pose.isRest }), let end = new.last?.frame else {
             show("Ready-made movements need the person skeleton.")

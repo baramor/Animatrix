@@ -79,6 +79,7 @@ enum Tool: Hashable, CaseIterable {
 /// What the move tool and motion panel act on.
 enum MotionTarget: Hashable {
     case layer(UUID)
+    case group(UUID)
     /// Nil is the first camera.
     case camera(UUID?)
     case rig(UUID)
@@ -236,6 +237,25 @@ final class StudioModel {
     /// Set while a finger is scrubbing, so the timeline doesn't also scroll itself.
     @ObservationIgnored var isScrubbing = false
 
+    // MARK: Groups and picked drawings
+
+    /// Movement, effects and bones act on this group instead of a single layer.
+    var activeGroupID: UUID? { didSet { if activeGroupID != oldValue { canvasChanged() } } }
+    var activeGroup: LayerGroup? { document.group(activeGroupID) }
+    /// Tapping drawings on the timeline picks them instead of going to them.
+    var picksDrawings = false { didSet { if !picksDrawings && !pickedDrawings.isEmpty { pickedDrawings = [] } } }
+    var pickedDrawings: Set<UUID> = []
+    /// Drawings following the finger, and where each set off.
+    var carriedFrom: [UUID: Int] = [:]
+    /// How far the finger has taken them, in points. Only the drawings it holds read this.
+    var carriedBy = 0.0
+    /// Box being swiped over the timeline.
+    var marquee: CGRect?
+    @ObservationIgnored var carryOrigin: AnimDocument?
+    @ObservationIgnored var copiedRun: CopiedRun?
+    @ObservationIgnored var boxes: (revision: Int, all: [UUID: CGRect?]) = (-1, [:])
+    @ObservationIgnored weak var timelineTouch: TimelineScrubber.ScrubView?
+
     // MARK: Effect state
 
     /// Turning this off speeds up drawing and shows the artwork as drawn. Exports always have effects.
@@ -317,7 +337,9 @@ final class StudioModel {
 
     /// From the active layer's own pixels to the page, at the current frame.
     var activeMatrix: CGAffineTransform {
-        activeLayer.map { CGAffineTransform(document.layerMatrix($0, at: Double(currentFrame))) } ?? .identity
+        // Only moving and posing act on the whole group; drawing always goes on a layer.
+        if let g = activeGroupID, tool == .move || tool.needsRig { return CGAffineTransform(document.groupMatrix(g, at: Double(currentFrame))) }
+        return activeLayer.map { CGAffineTransform(document.layerMatrix($0, at: Double(currentFrame))) } ?? .identity
     }
 
     func show(_ message: String) {
@@ -348,7 +370,7 @@ final class StudioModel {
         // Work on a copy: `change` may read the model, which is fatal while `document` itself is being modified.
         var next = document
         change(&next)
-        next.matchColors(from: document)
+        next.settle(from: document, near: activeLayerID)
         document = next
         canvasChanged()
     }
@@ -369,7 +391,7 @@ final class StudioModel {
 
     func record(_ name: String, before: AnimDocument, after: AnimDocument, patches: [PixelPatch]) {
         var after = after
-        after.matchColors(from: before)
+        after.settle(from: before, near: activeLayerID)
         guard before != after || !patches.isEmpty else { return }
         let redrawn = Self.redrawn(before, after)
         document = after
@@ -388,6 +410,11 @@ final class StudioModel {
         if document.perspective == nil { movesGuides = false }
         if document.camera == nil { editsCamera = false; looksThroughCamera = false }
         if document.index(of: activeLayerID) == nil { activeLayerID = document.layers.last?.id ?? UUID() }
+        if let g = activeGroupID, activeLayer?.group != g { activeGroupID = nil }
+        if !pickedDrawings.isEmpty {
+            let left = pickedDrawings.intersection(document.layers.filter(document.canPick).flatMap(\.exposures).map(\.id))
+            if left != pickedDrawings { pickedDrawings = left }
+        }
         soundPlayer.prepare(document, sounds)
         if selectedClipID != nil && selectedClip == nil { selectedClipID = nil }
         checkVectorSelection()
@@ -435,8 +462,14 @@ final class StudioModel {
     func canPaint() -> Bool {
         if looksThroughCamera { show("Leave the camera view to draw."); return false }
         guard let layer = activeLayer else { show("Add a layer to draw on."); return false }
-        if layer.isLocked { show("“\(layer.name)” is locked."); return false }
-        if !layer.isVisible { show("“\(layer.name)” is hidden."); return false }
+        if document.isLocked(layer) { show("“\(layer.isLocked ? layer.name : document.group(of: layer)!.name)” is locked."); return false }
+        if !document.isShown(layer) { show("“\(layer.isVisible ? document.group(of: layer)!.name : layer.name)” is hidden."); return false }
+        if activeGroupID != nil {
+            if tool == .weights { show("Pick a layer in the group to paint its weights."); return false }
+            if tool.needsRig { return true }
+            // Drawing carries on with the layer.
+            activeGroupID = nil
+        }
         if isMasking { return true }
         if layer.isVideo { show("“\(layer.name)” is a video. Pick another layer to draw over it."); return false }
         // Artwork is drawn in its rest pose; paint on a bent picture would land in the wrong place.
@@ -487,7 +520,7 @@ final class StudioModel {
 
     func addMask() {
         guard let i = activeLayerIndex, document.layers[i].mask == nil else { return }
-        if document.layers[i].isLocked { show("“\(document.layers[i].name)” is locked."); return }
+        if document.isLocked(document.layers[i]) { show("“\(document.layers[i].name)” is locked."); return }
         edit("Add Mask") { $0.layers[i].mask = LayerMask() }
         if tool != .eraser { tool = .brush }
         wantsMask = true
@@ -638,7 +671,7 @@ final class StudioModel {
         guard range.count > 1 else { show("Add another drawing to play."); return }
         var needed: [UUID] = [], seen = Set<UUID>()
         for frame in range.first...range.last {
-            for layer in document.layers where layer.isVisible {
+            for layer in document.layers where document.isShown(layer) {
                 if let d = layer.exposure(at: frame)?.drawing, seen.insert(d).inserted { needed.append(d) }
             }
         }
@@ -682,7 +715,7 @@ final class StudioModel {
 
     /// Unpacks the next second of drawings a few at a time, so long films start at once and don't stutter.
     private func warmAhead() {
-        let range = document.activeRange, layers = document.layers.filter(\.isVisible)
+        let range = document.activeRange, layers = document.layers.filter(document.isShown)
         var seen = 0, last: [UUID?] = Array(repeating: nil, count: layers.count)
         for step in 1...max(1, document.fps) {
             var frame = currentFrame + step
@@ -704,13 +737,13 @@ final class StudioModel {
     private func editActiveLayer(_ name: String, copying: [UUID: UUID] = [:], art: [UUID: VectorArt] = [:], _ change: (inout AnimLayer) -> Void) {
         stop()
         guard let i = activeLayerIndex else { return }
-        if document.layers[i].isLocked { show("“\(document.layers[i].name)” is locked."); return }
+        if document.isLocked(document.layers[i]) { show("“\(document.layers[i].name)” is locked."); return }
         for (from, to) in copying where !isVector { renderer.copyDrawing(from: from, to: to) }
-        edit(name) {
+        smoothly { edit(name) {
             for (from, to) in copying { $0.vectors[to] = $0.vectors[from] }
             for (id, a) in art { $0.vectors[id] = a }
             change(&$0.layers[i])
-        }
+        } }
     }
 
     func addDrawing() {
@@ -737,11 +770,13 @@ final class StudioModel {
         guard let e = activeExposure else { return }
         copied = isVector ? nil : renderer.tiles[e.drawing] ?? [:]
         copiedArt = isVector ? document.vectors[e.drawing] ?? VectorArt() : nil
+        copiedRun = nil
         hasCopiedDrawing = true
         show("Drawing copied.")
     }
 
     func pasteDrawing() {
+        if copiedRun != nil { pasteRun(); return }
         let id = UUID()
         var start = currentFrame
         if isVector && copiedArt == nil { show("That drawing is painted, so it can't go on a vector layer."); return }
@@ -789,7 +824,7 @@ final class StudioModel {
             finishSelection()
             finishPen()
         }
-        guard let i = document.index(of: layer), !document.layers[i].isLocked else { return }
+        guard let i = document.index(of: layer), !document.isLocked(document.layers[i]) else { return }
         let origin = edgeOrigin ?? document.layers[i]
         guard origin.id == layer, let e = origin.exposures.first(where: { $0.id == id }) else { return }
         edgeOrigin = origin
@@ -820,9 +855,9 @@ final class StudioModel {
 
     func deleteExposure(_ id: UUID, in layer: UUID, leavingGap: Bool = false) {
         guard let i = document.index(of: layer) else { return }
-        if document.layers[i].isLocked { show("“\(document.layers[i].name)” is locked."); return }
+        if document.isLocked(document.layers[i]) { show("“\(document.layers[i].name)” is locked."); return }
         stop()
-        edit("Delete Drawing") { $0.layers[i].removeExposure(id, closingGap: !leavingGap) }
+        smoothly { edit("Delete Drawing") { $0.layers[i].removeExposure(id, closingGap: !leavingGap) } }
         if currentFrame >= document.frameCount { go(to: document.frameCount - 1) }
     }
 
@@ -830,13 +865,6 @@ final class StudioModel {
     func deleteAllKeys(of target: MotionTarget) {
         editMotion("Delete All Keys", of: target) { $0.keys = [] }
         if currentFrame >= document.frameCount { go(to: document.frameCount - 1) }
-    }
-
-    func moveExposure(_ id: UUID, in layer: UUID, toFrame frame: Int) {
-        guard let i = document.index(of: layer), !document.layers[i].isLocked else { return }
-        if let c = document.layers[i].colors, let n = document.index(of: c) { show("Colors keep the timing of “\(document.layers[n].name)”. Move the drawing there."); return }
-        edit("Move Drawing") { $0.layers[i].move(id, toFrame: max(0, frame)) }
-        if let e = document.layers[i].exposures.first(where: { $0.id == id }) { go(to: e.start) }
     }
 
     func setRangeStart() {
@@ -851,7 +879,7 @@ final class StudioModel {
 
     // MARK: Motion
 
-    var motionTarget: MotionTarget { editsCamera && document.camera != nil ? .camera(chosenCamera) : .layer(activeLayerID) }
+    var motionTarget: MotionTarget { editsCamera && document.camera != nil ? .camera(chosenCamera) : activeGroupID.map { .group($0) } ?? .layer(activeLayerID) }
     /// The camera being edited, or nil for the first one.
     var chosenCamera: UUID? { document.camera(activeCameraID) == nil ? nil : activeCameraID }
 
@@ -861,6 +889,7 @@ final class StudioModel {
         case .rig(let id): return document.rigIndex(id).map { document.rigs![$0].asMotion } ?? Motion()
         case .effect(let owner, let id): return document.effects(of: owner).first { $0.id == id }?.asMotion ?? Motion()
         case .layer(let id): return document.index(of: id).flatMap { document.layers[$0].motion } ?? Motion()
+        case .group(let id): return document.group(id)?.motion ?? Motion()
         }
     }
 
@@ -868,10 +897,13 @@ final class StudioModel {
     var currentPose: Pose { motion(of: motionTarget).pose(at: Double(currentFrame)) }
 
     private func canMove(_ target: MotionTarget) -> Bool {
-        var layer: UUID?
+        var layer: UUID?, group: UUID?
         if case .layer(let id) = target { layer = id }
         if case .effect(.layer(let id), _) = target { layer = id }
-        if let layer, let i = document.index(of: layer), document.layers[i].isLocked {
+        if case .group(let id) = target { group = id }
+        if case .effect(.group(let id), _) = target { group = id }
+        if let g = document.group(group), g.isLocked { show("“\(g.name)” is locked."); return false }
+        if let layer, let i = document.index(of: layer), document.isLocked(document.layers[i]) {
             show("“\(document.layers[i].name)” is locked.")
             return false
         }
@@ -902,6 +934,12 @@ final class StudioModel {
                 var m = doc.layers[i].motion ?? Motion()
                 change(&m)
                 doc.layers[i].motion = m == Motion() ? nil : m
+            case .group(let id):
+                doc.editGroup(id) {
+                    var m = $0.motion ?? Motion()
+                    change(&m)
+                    $0.motion = m == Motion() ? nil : m
+                }
             }
         }
         if live { editLive(apply) } else { edit(name, apply) }
@@ -909,6 +947,7 @@ final class StudioModel {
 
     /// Middle of the active drawing, where a move naturally turns and scales.
     func drawingCenter() -> CGPoint? {
+        if let g = activeGroupID { return groupBox(g, anyFrame: true).map { CGPoint(x: $0.midX, y: $0.midY) } }
         guard let drawing = activeExposure?.drawing ?? activeLayer?.exposures.last?.drawing else { return nil }
         if isVector || centerCache?.drawing != drawing || centerCache?.revision != renderer.revision {
             centerCache = (drawing, renderer.revision, drawingBounds(drawing).map { CGPoint(x: $0.midX, y: $0.midY) })
@@ -935,6 +974,12 @@ final class StudioModel {
         if case .layer = target, activeLayer?.exposures.isEmpty ?? true { show("Draw something on this layer first."); return }
         if case .layer(let id) = target, let i = document.index(of: id), (document.layers[i].exposures.last?.end ?? 0) <= frame {
             editLive { $0.layers[i].holdLast(through: frame) }
+        }
+        if case .group(let id) = target {
+            let kept = document.members(of: id), end = kept.compactMap { $0.exposures.last?.end }.max() ?? 0
+            if end == 0 { show("Draw something in this group first."); return }
+            // What was there until the end stays there.
+            if end <= frame { editLive { d in for i in d.layers.indices where d.layers[i].group == id && d.layers[i].exposures.last?.end == end { d.layers[i].holdLast(through: frame) } } }
         }
         let pivot = restingPivot
         editMotion("Move", of: target, live: live) {
@@ -973,10 +1018,16 @@ final class StudioModel {
         case .effect(let owner, _):
             stylesPicture = owner == .picture
             if case .layer(let id) = owner { activate(id) }
+            if case .group(let id) = owner { activate(MotionTarget.group(id)) }
         case .rig(let id):
             editsCamera = false
-            if activeRig?.id != id, let l = document.layers.last(where: { $0.rig == id }) { activate(l.id) }
+            if activeRig?.id != id {
+                if let g = document.allGroups.first(where: { $0.rig == id }) { activateGroup(g.id) } else if let l = document.layers.last(where: { $0.rig == id }) { activate(l.id) }
+            }
             tool = .pose
+        case .group(let id):
+            editsCamera = false
+            activateGroup(id)
         case .layer(let id):
             editsCamera = false
             activate(id)
@@ -1032,13 +1083,14 @@ final class StudioModel {
 
     func activate(_ layer: UUID) {
         if layer != activeLayerID { wantsMask = false }
-        guard layer != activeLayerID else { return }
+        guard layer != activeLayerID || activeGroupID != nil else { return }
         finishSelection()
         finishPen()
         deselectShapes()
         let rig = activeRig?.id
         shapeDraft = nil
         activeLayerID = layer
+        activeGroupID = nil
         if activeRig?.id != rig { selectedBone = nil; showsRest = false }
         if (tool.needsVector && !isVector) || (tool.needsRig && activeRig == nil) { tool = .brush }
         canvasChanged()
@@ -1055,6 +1107,7 @@ final class StudioModel {
         layer.kind = vector ? .vector : nil
         edit("Add Layer") { $0.layers.insert(layer, at: at) }
         activeLayerID = layer.id
+        activeGroupID = nil
         selectedBone = nil
         showsRest = false
         if (tool.needsVector && !isVector) || (tool.needsRig && activeRig == nil) { tool = .brush }
@@ -1099,8 +1152,7 @@ final class StudioModel {
 
     /// Moves a layer up (+1) or down (-1) in the stack.
     func moveLayer(_ id: UUID, by delta: Int) {
-        guard let i = document.index(of: id), document.layers.indices.contains(i + delta) else { return }
-        edit("Move Layer") { $0.layers.swapAt(i, i + delta) }
+        smoothly { edit("Move Layer") { $0.moveLayer(id, by: delta) } }
     }
 
     func editLayer(_ id: UUID, _ name: String, _ change: (inout AnimLayer) -> Void) {

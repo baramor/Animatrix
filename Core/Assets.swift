@@ -3,7 +3,7 @@ import Foundation
 /// Reusable artwork. Each asset is stored as a small film of its own, so it can hold
 /// anything a layer can: drawings, vector shapes, movement, effects, masks and rigs.
 extension AnimDocument {
-    enum AssetPart { case drawing, layer, character }
+    enum AssetPart { case drawing, layer, character, group }
 
     /// Whether the layer belongs to a rig, and so can be saved with everything the rig moves.
     func hasCharacter(_ layer: UUID) -> Bool { index(of: layer).flatMap { layers[$0].rig } != nil }
@@ -30,8 +30,16 @@ extension AnimDocument {
         case .character:
             guard let rig = layers[i].rig else { return nil }
             kept = layers.filter { $0.rig == rig }
+        case .group:
+            guard let g = layers[i].group else { return nil }
+            var out = only(g, name: name)
+            for n in out.layers.indices { out.layers[n].isLocked = false }
+            out.editGroup(g) { $0.isLocked = false; $0.isVisible = true }
+            let all = out.layers.compactMap { $0.exposures.first?.start } + (out.layers.map(\.motion) + [group(g)?.motion]).compactMap { $0?.keys.first?.frame } + (out.rigs ?? []).compactMap { $0.keys.first?.frame }
+            out.shift(by: -(all.min() ?? 0))
+            return out
         }
-        for n in kept.indices { kept[n].isLocked = false; kept[n].isVisible = true }
+        for n in kept.indices { kept[n].isLocked = false; kept[n].isVisible = true; kept[n].group = nil }
         var out = AnimDocument(name: name, width: width, height: height, fps: fps, layers: kept)
         out.transparentBackground = true
         let used = Set(kept.compactMap(\.rig))
@@ -52,6 +60,12 @@ extension AnimDocument {
             if layers[i].motion != nil { for j in layers[i].motion!.keys.indices { layers[i].motion!.keys[j].frame += delta } }
             if layers[i].effects != nil { for j in layers[i].effects!.indices { for k in layers[i].effects![j].keys.indices { layers[i].effects![j].keys[k].frame += delta } } }
         }
+        if groups != nil {
+            for i in groups!.indices {
+                if groups![i].motion != nil { for j in groups![i].motion!.keys.indices { groups![i].motion!.keys[j].frame += delta } }
+                if groups![i].effects != nil { for j in groups![i].effects!.indices { for k in groups![i].effects![j].keys.indices { groups![i].effects![j].keys[k].frame += delta } } }
+            }
+        }
         if rigs != nil { for i in rigs!.indices { for j in rigs![i].keys.indices { rigs![i].keys[j].frame += delta } } }
     }
 
@@ -65,6 +79,12 @@ extension AnimDocument {
             if let x = layers[i].motion?.pivotX { layers[i].motion!.pivotX = x + dx }
             if let y = layers[i].motion?.pivotY { layers[i].motion!.pivotY = y + dy }
             if layers[i].weights != nil { for w in layers[i].weights!.indices { layers[i].weights![w].x += dx; layers[i].weights![w].y += dy } }
+        }
+        if groups != nil {
+            for i in groups!.indices {
+                if let x = groups![i].motion?.pivotX { groups![i].motion!.pivotX = x + dx }
+                if let y = groups![i].motion?.pivotY { groups![i].motion!.pivotY = y + dy }
+            }
         }
         if rigs != nil {
             for i in rigs!.indices { for b in rigs![i].bones.indices {
@@ -86,12 +106,15 @@ extension AnimDocument {
         }
         var drawings: [UUID: UUID] = [:]
         for d in drawingIDs { drawings[d] = new(d) }
+        let own = Set(layers.map(\.id))
         for i in out.layers.indices {
-            out.layers[i].id = UUID()
+            out.layers[i].id = new(out.layers[i].id)
+            out.layers[i].group = out.layers[i].group.map(new)
             for j in out.layers[i].exposures.indices { out.layers[i].exposures[j].id = UUID(); out.layers[i].exposures[j].drawing = new(out.layers[i].exposures[j].drawing) }
             out.layers[i].mouths = out.layers[i].mouths?.mapValues(new)
-            out.layers[i].follows = nil
-            out.layers[i].colors = nil
+            // Ties between layers hold if both came along.
+            out.layers[i].follows = out.layers[i].follows.flatMap { own.contains($0) ? new($0) : nil }
+            out.layers[i].colors = out.layers[i].colors.flatMap { own.contains($0) ? new($0) : nil }
             out.layers[i].carried = nil
             if let m = out.layers[i].mask { out.layers[i].mask!.drawing = new(m.drawing) }
             out.layers[i].rig = out.layers[i].rig.map(new)
@@ -99,6 +122,14 @@ extension AnimDocument {
             if out.layers[i].weights != nil { for w in out.layers[i].weights!.indices { out.layers[i].weights![w].bone = new(out.layers[i].weights![w].bone) } }
             if out.layers[i].motion != nil { for k in out.layers[i].motion!.keys.indices { out.layers[i].motion!.keys[k].id = UUID() } }
             if let e = out.layers[i].effects { out.layers[i].effects = e.copied }
+        }
+        if out.groups != nil {
+            for i in out.groups!.indices {
+                out.groups![i].id = new(out.groups![i].id)
+                out.groups![i].rig = out.groups![i].rig.map(new)
+                if out.groups![i].motion != nil { for k in out.groups![i].motion!.keys.indices { out.groups![i].motion!.keys[k].id = UUID() } }
+                if let e = out.groups![i].effects { out.groups![i].effects = e.copied }
+            }
         }
         if out.rigs != nil {
             for i in out.rigs!.indices {
@@ -121,7 +152,11 @@ extension AnimDocument {
     mutating func insert(_ asset: AnimDocument, above index: Int, at frame: Int) {
         var a = asset
         a.shift(by: frame)
-        layers.insert(contentsOf: a.layers, at: min(index + 1, layers.count))
+        var at = min(index + 1, layers.count)
+        // One group can't go inside another, so it goes above it.
+        if a.groups != nil, layers.indices.contains(index), let g = layers[index].group { at = (layers.lastIndex { $0.group == g } ?? index) + 1 }
+        layers.insert(contentsOf: a.layers, at: at)
+        if let g = a.groups { groups = allGroups + g }
         if let r = a.rigs { rigs = (rigs ?? []) + r }
         vectors.merge(a.vectors) { _, new in new }
     }

@@ -352,6 +352,10 @@ extension AnimDocument {
             layers[i].rig = lines.rig
             layers[i].rigBones = lines.rigBones
             layers[i].weights = lines.weights
+            // Grouping one brings the other.
+            if layers[i].group != lines.group {
+                if old != nil, old!.group != layers[i].group, oldLines?.group == lines.group { layers[n].group = layers[i].group } else { layers[i].group = lines.group }
+            }
         }
     }
 }

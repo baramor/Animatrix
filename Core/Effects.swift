@@ -330,6 +330,7 @@ extension Array where Element == Effect {
 /// What a stack of effects is applied to.
 enum EffectOwner: Hashable {
     case layer(UUID)
+    case group(UUID)
     case picture
 }
 
@@ -338,25 +339,35 @@ extension AnimDocument {
         switch owner {
         case .picture: return pictureEffects ?? []
         case .layer(let id): return index(of: id).flatMap { layers[$0].effects } ?? []
+        case .group(let id): return group(id)?.effects ?? []
         }
     }
     mutating func setEffects(_ list: [Effect], of owner: EffectOwner) {
         switch owner {
         case .picture: pictureEffects = list.isEmpty ? nil : list
         case .layer(let id): if let i = index(of: id) { layers[i].effects = list.isEmpty ? nil : list }
+        case .group(let id): editGroup(id) { $0.effects = list.isEmpty ? nil : list }
         }
     }
     /// Every effect with keys, picture first and then layers from the top.
     var animatedEffects: [(owner: EffectOwner, effect: Effect)] {
         (pictureEffects ?? []).filter { !$0.keys.isEmpty }.map { (owner: .picture, effect: $0) }
+            + allGroups.flatMap { g in (g.effects ?? []).filter { !$0.keys.isEmpty }.map { (owner: .group(g.id), effect: $0) } }
             + layers.reversed().flatMap { l in (l.effects ?? []).filter { !$0.keys.isEmpty }.map { (owner: .layer(l.id), effect: $0) } }
     }
 
     /// How far a layer travels during one frame, for blur that follows movement.
     func travel(_ layer: AnimLayer, at frame: Double) -> (x: Double, y: Double) {
-        guard let m = layer.motion, m.keys.count > 1 else { return (0, 0) }
+        let m = layer.motion ?? Motion()
+        guard m.keys.count > 1 || (group(of: layer)?.motion?.keys.count ?? 0) > 1 else { return (0, 0) }
         let p = m.pivot(width: Double(width), height: Double(height))
         let a = layerMatrix(layer, at: frame - 0.5).apply(p.x, p.y), b = layerMatrix(layer, at: frame + 0.5).apply(p.x, p.y)
+        return (b.x - a.x, b.y - a.y)
+    }
+    func travel(group g: LayerGroup, at frame: Double) -> (x: Double, y: Double) {
+        guard let m = g.motion, m.keys.count > 1 else { return (0, 0) }
+        let p = m.pivot(width: Double(width), height: Double(height))
+        let a = groupMatrix(g.id, at: frame - 0.5).apply(p.x, p.y), b = groupMatrix(g.id, at: frame + 0.5).apply(p.x, p.y)
         return (b.x - a.x, b.y - a.y)
     }
     /// How far the view slides during one frame, in finished-picture pixels.

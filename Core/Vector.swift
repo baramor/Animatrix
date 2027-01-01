@@ -477,9 +477,9 @@ enum SVG {
         }
         func paint(_ name: String, _ c: RGBA) -> String { "\(name)=\"#\(c.hex)\"" + (c.a < 1 ? " \(name)-opacity=\"\(n(c.a))\"" : "") }
 
-        for layer in doc.layers where layer.isVisible && layer.isVector {
+        for layer in doc.layers where doc.isShown(layer) && layer.isVector {
             guard let art = doc.posedArt(layer, at: frame), !art.shapes.isEmpty else { continue }
-            let fade = layer.opacity * (layer.motion?.pose(at: Double(frame)).opacity ?? 1)
+            let fade = layer.opacity * (layer.motion?.pose(at: Double(frame)).opacity ?? 1) * (doc.group(of: layer).map { doc.groupOpacity($0, at: Double(frame)) } ?? 1)
             body += "<g transform=\"\(matrix(doc.layerMatrix(layer, at: Double(frame))))\" opacity=\"\(n(fade))\""
             if let css = layer.blend.css { body += " style=\"mix-blend-mode:\(css)\"" }
             body += ">\n"

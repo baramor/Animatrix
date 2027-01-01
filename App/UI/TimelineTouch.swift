@@ -40,6 +40,43 @@ struct HoldToMove: ViewModifier {
     }
 }
 
+/// Hold a drawing to carry it along the timeline, with every other picked one. Letting go without moving asks for its menu.
+struct HoldToCarry: ViewModifier {
+    let model: StudioModel
+    let hold: Double
+    /// The drawings that come along, or nil if they can't move.
+    let carried: () -> Set<UUID>?
+    let menu: () -> Void
+    @GestureState private var isHeld = false
+    @State private var hasMoved = false
+
+    func body(content: Content) -> some View {
+        content
+            .gesture(LongPressGesture(minimumDuration: hold).sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
+                .updating($isHeld) { value, held, _ in if case .second(true, _) = value { held = true } }
+                .onChanged { value in
+                    guard case .second(true, let drag?) = value else { return }
+                    if abs(drag.translation.width) > 8 { hasMoved = true }
+                    model.timelineTouch?.carry(from: drag.startLocation.x, to: drag.location.x)
+                })
+            // Watching the hold itself also catches a finger lifted without moving.
+            .onChange(of: isHeld) { _, held in
+                if held {
+                    model.stop()
+                    model.isTimelineBusy = true
+                    hasMoved = false
+                    if let ids = carried() { model.beginCarry(ids) }
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                } else {
+                    model.isTimelineBusy = false
+                    model.timelineTouch?.endCarry()
+                    model.endCarry()
+                    if !hasMoved && !model.picksDrawings { menu() }
+                }
+            }
+    }
+}
+
 /// An edge to drag. It takes hold the moment it's touched, so waiting on it never picks up what it belongs to,
 /// and it reaches past the edge, so even a drawing one frame wide has something to grab.
 struct EdgeHandle: View {
@@ -133,18 +170,28 @@ struct EdgeHandle: View {
 }
 
 /// Lets one finger scrub by swiping sideways anywhere on the tracks. Two fingers scroll
-/// the timeline, and one finger still scrolls up and down.
+/// the timeline, and one finger still scrolls up and down. While drawings are being picked, the same
+/// swipe picks what it passes over, or moves the picked ones when it starts on one of them.
 struct TimelineScrubber: UIViewRepresentable {
     let model: StudioModel
     let cell: Double
+    let lanes: [TimelineTracks.Lane]
 
     func makeUIView(context: Context) -> ScrubView { ScrubView(model: model) }
-    func updateUIView(_ view: ScrubView, context: Context) { view.cell = cell }
+    func updateUIView(_ view: ScrubView, context: Context) {
+        view.cell = cell
+        view.lanes = lanes
+    }
     static func dismantleUIView(_ view: ScrubView, coordinator: ()) { view.detach() }
 
     final class ScrubView: UIView, UIGestureRecognizerDelegate {
         private let model: StudioModel
         var cell = 22.0
+        var lanes: [TimelineTracks.Lane] = []
+        private enum Use { case scrub, pick(from: CGPoint, before: Set<UUID>), carry(from: CGFloat) }
+        private var use = Use.scrub
+        /// The finger of a drawing held by `HoldToCarry`, across the screen, and where on the timeline it set off.
+        private var held: (x: CGFloat, from: CGFloat)?
         private let pan = UIPanGestureRecognizer()
         private weak var scroll: UIScrollView?
         private var link: CADisplayLink?
@@ -166,6 +213,7 @@ struct TimelineScrubber: UIViewRepresentable {
             while let u = v, !(u is UIScrollView) { v = u.superview }
             guard let s = v as? UIScrollView else { return }
             scroll = s
+            model.timelineTouch = self
             s.addGestureRecognizer(pan)
             s.panGestureRecognizer.require(toFail: pan)
         }
@@ -188,28 +236,98 @@ struct TimelineScrubber: UIViewRepresentable {
             switch pan.state {
             case .began:
                 model.stop()
-                model.isScrubbing = true
-                let l = CADisplayLink(target: LinkTarget(self), selector: #selector(LinkTarget.tick))
-                l.add(to: .main, forMode: .common)
-                link = l
+                use = .scrub
+                if let scroll, model.picksDrawings {
+                    // Where the finger came down, not where the swipe was noticed.
+                    let p = pan.location(in: scroll), t = pan.translation(in: scroll), from = CGPoint(x: p.x - t.x, y: p.y - t.y)
+                    if from.y - scroll.contentOffset.y >= TimelineTracks.ruler {
+                        if let id = drawings(in: CGRect(origin: from, size: .zero)).first, model.pickedDrawings.contains(id) {
+                            use = .carry(from: from.x)
+                            model.beginCarry(model.pickedDrawings)
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        } else { use = .pick(from: from, before: model.pickedDrawings) }
+                    }
+                }
+                if case .scrub = use { model.isScrubbing = true }
+                startLink()
                 follow()
             case .changed: follow()
             default:
-                model.isScrubbing = false
-                link?.invalidate()
-                link = nil
+                switch use {
+                case .scrub: model.isScrubbing = false
+                case .pick: model.marquee = nil
+                case .carry: if pan.state == .ended { model.endCarry() } else { model.cancelCarry() }
+                }
+                stopLink()
             }
         }
 
+        private func startLink() {
+            guard link == nil else { return }
+            let l = CADisplayLink(target: LinkTarget(self), selector: #selector(LinkTarget.tick))
+            l.add(to: .main, forMode: .common)
+            link = l
+        }
+        private func stopLink() {
+            link?.invalidate()
+            link = nil
+        }
+
+        /// Drawings that can be picked and touch this box, in timeline points.
+        private func drawings(in box: CGRect) -> Set<UUID> {
+            let x = (box.minX - TimelineTracks.names) / cell, end = (box.maxX - TimelineTracks.names) / cell
+            var out = Set<UUID>()
+            for lane in lanes where lane.bottom > box.minY && lane.top <= box.maxY {
+                for id in lane.layers {
+                    guard let i = model.document.index(of: id), model.document.canPick(model.document.layers[i]) else { continue }
+                    for e in model.document.layers[i].exposures where CGFloat(e.end) > x && CGFloat(e.start) <= end { out.insert(e.id) }
+                }
+            }
+            return out
+        }
+
+        // MARK: Carrying a held drawing
+
+        private func timelineX(_ x: CGFloat) -> CGFloat { scroll?.convert(CGPoint(x: x, y: 0), from: nil).x ?? x }
+
+        func carry(from: CGFloat, to: CGFloat) {
+            guard model.carryOrigin != nil else { return }
+            held = (to, held?.from ?? timelineX(from))
+            startLink()
+            followHeld()
+        }
+        func endCarry() {
+            guard held != nil else { return }
+            held = nil
+            stopLink()
+        }
+        private func followHeld() { if let held { model.carry(by: Double(timelineX(held.x) - held.from), cell: cell) } }
+
         private func follow() {
             guard let scroll else { return }
+            let p = pan.location(in: scroll)
+            switch use {
+            case .carry(let from):
+                model.carry(by: Double(p.x - from), cell: cell)
+                return
+            case .pick(let from, let before):
+                let box = CGRect(x: min(from.x, p.x), y: min(from.y, p.y), width: abs(p.x - from.x), height: abs(p.y - from.y))
+                model.marquee = box
+                let found = before.union(drawings(in: box))
+                if found != model.pickedDrawings {
+                    model.pickedDrawings = found
+                    UISelectionFeedbackGenerator().selectionChanged()
+                }
+                return
+            case .scrub: break
+            }
             model.scrub(to: max(0, Int((Double(pan.location(in: scroll).x - TimelineTracks.names) / cell).rounded(.down))))
         }
 
         /// Holding near either end keeps the film moving past.
         fileprivate func pullAtEdges() {
-            guard let scroll, model.isScrubbing else { return }
-            let x = pan.location(in: scroll).x - scroll.contentOffset.x
+            guard let scroll else { return }
+            let x = (held.map { timelineX($0.x) } ?? pan.location(in: scroll).x) - scroll.contentOffset.x
             let left = TimelineTracks.names + 36, right = scroll.bounds.width - 44
             let push = x > right ? (x - right) / 44 : (x < left ? (x - left) / 36 : 0)
             guard push != 0 else { return }
@@ -217,7 +335,7 @@ struct TimelineScrubber: UIViewRepresentable {
             let to = min(max(scroll.contentOffset.x + max(-1, min(1, push)) * 9, 0), most)
             guard to != scroll.contentOffset.x else { return }
             scroll.contentOffset.x = to
-            follow()
+            if held != nil { followHeld() } else { follow() }
         }
 
         /// A display link keeps its target alive, so it gets this stand-in.

@@ -98,6 +98,7 @@ struct LibraryView: View {
                         Button("This Drawing", systemImage: "photo") { ask(.drawing) }.disabled(model.activeExposure == nil)
                         Button("Whole Layer", systemImage: "square.stack") { ask(.layer) }
                         if model.document.hasCharacter(model.activeLayerID) { Button("Rigged Character", systemImage: "figure.walk") { ask(.character) } }
+                        if let g = model.document.group(model.activeGroupID ?? model.activeLayer?.group) { Button("Group “\(g.name)”", systemImage: "folder") { ask(.group) } }
                     }
                 }
             }
@@ -120,7 +121,7 @@ struct LibraryView: View {
         return n.isEmpty ? other : n
     }
     private func ask(_ part: AnimDocument.AssetPart) {
-        name = model.activeLayer?.name ?? ""
+        name = (part == .group ? model.document.group(model.activeLayer?.group)?.name : model.activeLayer?.name) ?? ""
         saving = part
     }
     private func reload() { assets = StudioModel.library.list() }

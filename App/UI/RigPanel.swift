@@ -5,6 +5,7 @@ struct RigPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if let g = model.activeGroup { Label(g.name, systemImage: "folder.fill").fontWeight(.semibold) }
             if let rig = model.activeRig { controls(rig) } else { start }
         }
         .font(.subheadline)
@@ -26,7 +27,12 @@ struct RigPanel: View {
     // MARK: No rig yet
 
     @ViewBuilder private var start: some View {
-        note("Put bones in a drawing, then pose it like a puppet. The app bends the artwork, so you don't redraw each frame.")
+        if model.activeGroupID == nil, let layer = model.activeLayer, let g = model.document.group(of: layer), let rig = g.rig {
+            note("“\(g.name)” has a rig, and this layer doesn't bend with it.")
+            wide("Bend With Group", "figure.walk", isMain: true) { model.setBends(layer.id, with: rig) }
+            Theme.line.frame(height: 1)
+        }
+        note(model.activeGroupID != nil ? "One skeleton for the whole group. Every layer in it bends with the same bones, and you can choose which ones do." : "Put bones in a drawing, then pose it like a puppet. The app bends the artwork, so you don't redraw each frame.")
         wide("Person Skeleton", "figure.stand", isMain: true) { model.addPersonRig() }
         wide("Start With No Bones", "plus") { model.addRig() }
         if !model.document.usedRigs.isEmpty {
@@ -56,9 +62,36 @@ struct RigPanel: View {
         case .weights: weights(rig)
         default: pose(rig)
         }
+        if let g = model.activeGroup { children(g, rig) }
         Theme.line.frame(height: 1)
         Button("Save Rig for Other Films") { model.saveRig() }
-        Button("Remove Rig From This Layer", role: .destructive) { model.leaveRig() }
+        Button(model.activeGroupID != nil ? "Remove Rig From Group" : "Remove Rig From This Layer", role: .destructive) { model.leaveRig() }
+    }
+
+    /// Who in the group bends, and with which bones.
+    @ViewBuilder private func children(_ g: LayerGroup, _ rig: Rig) -> some View {
+        Theme.line.frame(height: 1)
+        Text("Layers That Bend").fontWeight(.semibold)
+        ForEach(model.document.members(of: g.id).reversed().filter { !$0.isVideo && $0.colors == nil }) { l in
+            HStack(spacing: 8) {
+                Toggle(l.name, isOn: Binding { l.rig == rig.id } set: { model.setBends(l.id, with: $0 ? rig.id : nil) }).lineLimit(1)
+                if l.rig == rig.id, !rig.bones.isEmpty {
+                    let own = l.rigBones ?? []
+                    Menu(own.isEmpty ? "All bones" : (own.count == 1 ? rig.bone(own[0])?.name ?? "1 bone" : "\(own.count) bones")) {
+                        Button("All Bones") { model.setBones([], of: l.id) }
+                        ForEach(rig.bones) { b in
+                            Button { model.setBones(own.contains(b.id) ? own.filter { $0 != b.id } : own + [b.id], of: l.id) } label: {
+                                if own.contains(b.id) { Label(b.name, systemImage: "checkmark") } else { Text(b.name) }
+                            }
+                        }
+                    }
+                    .menuActionDismissBehavior(.disabled)
+                    .font(.footnote).lineLimit(1)
+                    .accessibilityLabel("Bones for \(l.name)")
+                }
+            }
+        }
+        note("Give an arm's layer only the arm's bones, and the body won't pull on it.")
     }
 
     private func bone(_ rig: Rig) -> Bone? { model.selectedBone.flatMap { rig.bone($0) } }
@@ -177,10 +210,16 @@ struct RigPanel: View {
     }
 
     @ViewBuilder private func weights(_ rig: Rig) -> some View {
+        if let g = model.activeGroupID {
+            note("Weights belong to one layer. Pick which one to paint.")
+            ForEach(model.document.members(of: g).reversed().filter { $0.rig == rig.id && $0.colors == nil }) { l in
+                wide(l.name, "paintbrush.pointed") { model.activate(l.id); model.tool = .weights }
+            }
+        }
         note("Red moves with the bone and blue doesn't. Paint only where something bends that shouldn't, or doesn't when it should.")
         bonePicker(rig)
         LabeledSlider(title: "Bend softness", value: Binding { rig.softness } set: { v in model.editRig("Bend Softness", live: true) { $0.softness = v } }, range: 0.3...8, format: { String(format: "%.1f", $0) }, onEnd: { model.endLiveEdit("Bend Softness") })
-        if let i = model.activeLayerIndex, !(model.document.layers[i].weights ?? []).isEmpty {
+        if model.activeGroupID == nil, let i = model.activeLayerIndex, !(model.document.layers[i].weights ?? []).isEmpty {
             Button("Clear Painted Weights", role: .destructive) { model.edit("Clear Weights") { $0.layers[i].weights = nil } }
         }
     }

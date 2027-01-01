@@ -1722,3 +1722,123 @@ final class AreaFillTests: XCTestCase {
         XCTAssertNil(d.layers[0].colors)
     }
 }
+
+final class PicksTests: XCTestCase {
+    private func layer(_ spans: [(Int, Int)]) -> AnimLayer {
+        var l = AnimLayer(name: "L")
+        l.exposures = spans.map { Exposure(drawing: UUID(), start: $0.0, length: $0.1 - $0.0) }
+        return l
+    }
+    /// Spans with the original place of each drawing.
+    private func read(_ l: AnimLayer, _ was: AnimLayer) -> [String] { l.exposures.map { e in "\(was.exposures.firstIndex { $0.drawing == e.drawing }.map(String.init) ?? "?"):\(e.start)-\(e.end)" } }
+
+    func testMovingSeveral() {
+        let l = layer([(0, 2), (2, 4), (4, 6), (6, 8), (12, 14)]), two = Set([l.exposures[1].id, l.exposures[2].id])
+        func moved(_ ids: Set<UUID>, _ by: Int) -> [String] { var c = l; c.movePicked(ids, by: by); return read(c, l) }
+        XCTAssertEqual(moved(two, 6), ["0:0-2", "3:6-8", "1:8-10", "2:10-12", "4:12-14"], "room enough: exactly there")
+        XCTAssertEqual(moved(two, 2), ["0:0-2", "3:2-4", "1:4-6", "2:6-8", "4:12-14"], "past the next one: they trade places")
+        XCTAssertEqual(moved(two, -2), ["1:0-2", "2:2-4", "0:4-6", "3:6-8", "4:12-14"])
+        XCTAssertEqual(moved(two, -9), moved(two, -2), "never before the start")
+        let apart = Set([l.exposures[0].id, l.exposures[3].id])
+        XCTAssertEqual(moved(apart, 20), ["1:2-4", "2:4-6", "4:12-14", "0:20-22", "3:26-28"])
+        for by in -8...16 {
+            for ids in [two, apart, Set([l.exposures[4].id]), Set(l.exposures.map(\.id))] {
+                var c = l
+                c.movePicked(ids, by: by)
+                XCTAssertEqual(c.exposures.count, 5); XCTAssertGreaterThanOrEqual(c.exposures[0].start, 0)
+                for (a, b) in zip(c.exposures, c.exposures.dropFirst()) { XCTAssertLessThanOrEqual(a.end, b.start, "\(by)") }
+                XCTAssertEqual(Set(c.exposures.map(\.length)), [2])
+            }
+        }
+    }
+
+    func testRepeatingStaysInStepAcrossLayers() {
+        var d = AnimDocument.new(name: "a", width: 10, height: 10, fps: 24)
+        d.layers = [layer([(0, 4), (4, 8), (8, 12)]), layer([(0, 2), (2, 4), (6, 9)])]
+        let was = d, ids = Set(d.layers.flatMap { $0.exposures.prefix(2).map(\.id) })
+        let made = d.repeatPicked(ids, times: 2)
+        XCTAssertEqual(made.count, 8)
+        XCTAssertEqual(read(d.layers[0], was.layers[0]), ["0:0-4", "1:4-8", "0:8-12", "1:12-16", "0:16-20", "1:20-24", "2:24-28"])
+        XCTAssertEqual(read(d.layers[1], was.layers[1]), ["0:0-2", "1:2-4", "0:8-10", "1:10-12", "0:16-18", "1:18-20", "2:22-25"])
+        d = was
+        d.removePicked(ids, closingGap: true)
+        XCTAssertEqual(read(d.layers[0], was.layers[0]), ["2:0-4"]); XCTAssertEqual(read(d.layers[1], was.layers[1]), ["2:2-5"])
+        d = was
+        d.layers[1].isLocked = true
+        d.removePicked(ids, closingGap: false)
+        XCTAssertEqual(read(d.layers[0], was.layers[0]), ["2:8-12"]); XCTAssertEqual(d.layers[1].exposures.count, 3, "locked")
+        d = was
+        d.retimePicked(ids) { _ in 1 }
+        XCTAssertEqual(read(d.layers[0], was.layers[0]), ["0:0-1", "1:1-2", "2:2-6"])
+        d = was
+        d.reversePicked(Set(d.layers[0].exposures.map(\.id)))
+        XCTAssertEqual(read(d.layers[0], was.layers[0]), ["2:0-4", "1:4-8", "0:8-12"])
+    }
+
+    func testPastingARun() {
+        var l = layer([(0, 4), (6, 8)])
+        let was = l, run = layer([(0, 2), (3, 5)]).exposures
+        XCTAssertEqual(l.insertRun(run, at: 1), 4)
+        XCTAssertEqual(read(l, was), ["0:0-4", "?:4-6", "?:7-9", "1:9-11"])
+    }
+}
+
+final class GroupTests: XCTestCase {
+    private func doc(_ names: String) -> AnimDocument {
+        var d = AnimDocument.new(name: "a", width: 200, height: 100, fps: 24)
+        d.layers = names.map { AnimLayer(name: String($0)) }
+        return d
+    }
+    private func order(_ d: AnimDocument) -> String { d.layers.map { ($0.group == nil ? "" : "'") + $0.name }.joined() }
+
+    func testGroupsStayTogether() {
+        var d = doc("abcde")
+        let g = d.makeGroup([d.layers[0].id, d.layers[3].id])!
+        XCTAssertEqual(order(d), "bc'a'de")
+        d.moveGroup(g, by: -1); XCTAssertEqual(order(d), "b'a'dce")
+        d.moveGroup(g, by: -1); d.moveGroup(g, by: -1); XCTAssertEqual(order(d), "'a'dbce")
+        d.moveLayer(d.layers[3].id, by: -1); XCTAssertEqual(order(d), "'a'dcbe")
+        d.moveLayer(d.layers[2].id, by: -1); XCTAssertEqual(order(d), "c'a'dbe", "over the whole group")
+        d.moveLayer(d.layers[0].id, by: 1); XCTAssertEqual(order(d), "'a'dcbe")
+        d.moveLayer(d.layers[1].id, by: -1); XCTAssertEqual(order(d), "'d'acbe")
+        d.moveLayer(d.layers[1].id, by: 1); XCTAssertEqual(order(d), "'dacbe", "at the edge it steps out")
+        // A layer made above one in a group joins it.
+        let was = d
+        d.layers.insert(AnimLayer(name: "n"), at: 1)
+        d.settle(from: was, near: was.layers[0].id)
+        XCTAssertEqual(order(d), "'d'nacbe")
+        d.layers.removeFirst(2)
+        d.settle(from: was)
+        XCTAssertNil(d.groups)
+    }
+
+    func testMovementCarriesEverythingInside() throws {
+        var d = doc("ab")
+        var own = Motion()
+        own.set(Pose(x: 10), at: 0)
+        d.layers[0].motion = own
+        d.layers[0].exposures = [Exposure(drawing: UUID(), start: 0, length: 2)]
+        let g = d.makeGroup([d.layers[0].id, d.layers[1].id])!
+        var m = Motion()
+        m.set(Pose(), at: 0)
+        m.set(Pose(x: 100, scaleX: 2, scaleY: 2, rotation: 90, opacity: 0.5), at: 10)
+        d.editGroup(g) { $0.motion = m; $0.effects = [Effect(.blur, ["size": 4])] }
+        XCTAssertEqual(d.frameCount, 11)
+        let p = d.layerMatrix(d.layers[0], at: 10).apply(100, 50), q = d.layerMatrix(d.layers[1], at: 10).apply(100, 50)
+        XCTAssertEqual(q.x, 200, accuracy: 1e-9); XCTAssertEqual(q.y, 50, accuracy: 1e-9)
+        XCTAssertEqual(p.x, 200, accuracy: 1e-9); XCTAssertEqual(p.y, 70, accuracy: 1e-9, "ten across, turned and doubled")
+        XCTAssertTrue(d.isolates(d.allGroups[0], at: 10, effects: false)); XCTAssertFalse(d.isolates(d.allGroups[0], at: 0, effects: false)); XCTAssertTrue(d.isolates(d.allGroups[0], at: 0, effects: true))
+        // It survives saving, and copies are their own.
+        let back = try JSONDecoder().decode(AnimDocument.self, from: JSONEncoder().encode(d))
+        XCTAssertEqual(back.groups, d.groups)
+        var two = d
+        two.insert(d.only(g, name: "x").renewed().document, above: 0, at: 0)
+        XCTAssertEqual(two.allGroups.count, 2); XCTAssertEqual(two.layers.count, 4)
+        XCTAssertEqual(two.members(of: two.allGroups[1].id).map(\.name), ["a", "b"]); XCTAssertEqual(two.layers[2].group, two.allGroups[1].id)
+        XCTAssertEqual(d.asset(.group, layer: d.layers[0].id, frame: 0, name: "n")?.layers.count, 2)
+        // Apart again: what didn't move by itself stays where the group put it.
+        XCTAssertFalse(d.ungroup(g))
+        let r = d.layerMatrix(d.layers[1], at: 10).apply(100, 50)
+        XCTAssertEqual(r.x, 200, accuracy: 1e-9); XCTAssertNil(d.groups)
+    }
+}

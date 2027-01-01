@@ -280,11 +280,22 @@ struct LayersPanel: View {
     @State private var photo: PhotosPickerItem?
     @State private var renaming: UUID?
     @State private var name = ""
+    /// Layers being gathered into a group, or nil when not grouping.
+    @State private var gathering: Set<UUID>?
+
+    private var atTop: Bool { model.activeGroupID == nil ? model.activeLayerIndex == model.document.layers.count - 1 && model.activeLayer?.group == nil : model.document.layers.last?.group == model.activeGroupID }
+    private var atBottom: Bool { model.activeGroupID == nil ? model.activeLayerIndex == 0 && model.activeLayer?.group == nil : model.document.layers.first?.group == model.activeGroupID }
+    private func moveActive(_ step: Int) { if let g = model.activeGroupID { model.moveGroup(g, by: step) } else { model.moveLayer(model.activeLayerID, by: step) } }
 
     var body: some View {
         VStack(spacing: 6) {
-            ForEach(model.document.layers.reversed()) { row($0) }
-            HStack(spacing: 2) {
+            ForEach(model.document.rows) { r in
+                switch r {
+                case .group(let g): groupRow(g)
+                case .layer(let l): row(l).padding(.leading, l.group == nil ? 0 : 18)
+                }
+            }
+            if let g = gathering { gatherBar(g) } else { HStack(spacing: 2) {
                 Menu {
                     Button("Painted Layer", systemImage: "paintbrush.pointed") { model.addLayer() }
                     Button("Vector Layer", systemImage: "square.on.circle") { model.addLayer(vector: true) }
@@ -299,16 +310,19 @@ struct LayersPanel: View {
                     Image(systemName: "plus").font(.system(size: 17, weight: .medium)).foregroundStyle(Theme.text).frame(width: 40, height: 40).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Add layer")
-                IconButton(title: "Duplicate layer", symbol: "plus.square.on.square") { model.duplicateLayer(model.activeLayerID) }
-                IconButton(title: "Move layer up", symbol: "arrow.up") { model.moveLayer(model.activeLayerID, by: 1) }
-                    .disabled(model.activeLayerIndex == model.document.layers.count - 1)
-                IconButton(title: "Move layer down", symbol: "arrow.down") { model.moveLayer(model.activeLayerID, by: -1) }
-                    .disabled(model.activeLayerIndex == 0)
+                IconButton(title: model.activeGroupID == nil ? "Duplicate layer" : "Duplicate group", symbol: "plus.square.on.square") {
+                    if let g = model.activeGroupID { model.duplicateGroup(g) } else { model.duplicateLayer(model.activeLayerID) }
+                }
+                IconButton(title: "Group layers", symbol: "folder.badge.plus") { model.smoothly { gathering = model.activeLayer.map { $0.group == nil ? [$0.id] : [] } ?? [] } }
+                IconButton(title: "Move layer up", symbol: "arrow.up") { moveActive(1) }.disabled(atTop)
+                IconButton(title: "Move layer down", symbol: "arrow.down") { moveActive(-1) }.disabled(atBottom)
                 Spacer()
-                IconButton(title: "Delete layer", symbol: "trash") { model.deleteLayer(model.activeLayerID) }
-                    .disabled(model.document.layers.count < 2)
-            }
-            if let layer = model.activeLayer { details(layer) }
+                IconButton(title: model.activeGroupID == nil ? "Delete layer" : "Delete group", symbol: "trash") {
+                    if let g = model.activeGroupID { model.deleteGroup(g) } else { model.deleteLayer(model.activeLayerID) }
+                }
+                .disabled(model.document.layers.count < 2)
+            } }
+            if gathering == nil { if let g = model.activeGroup { groupDetails(g) } else if let layer = model.activeLayer { details(layer) } }
         }
         .sheet(isPresented: $showsLibrary) { LibraryView(model: model).tint(Theme.accent) }
         .sheet(isPresented: $showsTrace) { TraceView(model: model).tint(Theme.accent) }
@@ -332,19 +346,22 @@ struct LayersPanel: View {
             case .failure(let error): model.show(error.localizedDescription)
             }
         }
-        .alert("Rename Layer", isPresented: Binding { renaming != nil } set: { if !$0 { renaming = nil } }) {
+        .alert(renaming.flatMap { model.document.group($0) } == nil ? "Rename Layer" : "Rename Group", isPresented: Binding { renaming != nil } set: { if !$0 { renaming = nil } }) {
             TextField("Name", text: $name)
             Button("Cancel", role: .cancel) {}
             Button("Rename") {
                 let n = name.trimmingCharacters(in: .whitespaces)
-                if let id = renaming, !n.isEmpty { model.editLayer(id, "Rename Layer") { $0.name = n } }
+                if let id = renaming, !n.isEmpty {
+                    if model.document.group(id) != nil { model.editGroup(id, "Rename Group") { $0.name = n } } else { model.editLayer(id, "Rename Layer") { $0.name = n } }
+                }
             }
         }
     }
 
     private func row(_ layer: AnimLayer) -> some View {
-        let isActive = layer.id == model.activeLayerID
+        let isPicked = gathering?.contains(layer.id), isActive = isPicked ?? (layer.id == model.activeLayerID && model.activeGroupID == nil)
         return HStack(spacing: 8) {
+            if let isPicked { Image(systemName: isPicked ? "checkmark.circle.fill" : "circle").foregroundStyle(isPicked ? Theme.accent : Theme.dim).accessibilityHidden(true) }
             if layer.mask != nil { Image(systemName: "theatermasks").font(.caption).foregroundStyle(layer.mask?.isOn == true ? Theme.accent : Theme.dim).accessibilityLabel("Has a mask") }
             if layer.isClipped { Image(systemName: "arrow.turn.left.down").font(.caption).foregroundStyle(Theme.accent).accessibilityLabel("Clipped") }
             RoundedRectangle(cornerRadius: 2).fill(Theme.labels[min(layer.label, Theme.labels.count - 1)]).frame(width: 4, height: 28)
@@ -366,12 +383,107 @@ struct LayersPanel: View {
         .background(isActive ? Theme.accent.opacity(0.2) : Theme.raised.opacity(0.6), in: RoundedRectangle(cornerRadius: 9))
         .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(isActive ? Theme.accent : .clear, lineWidth: 1.5))
         .contentShape(Rectangle())
-        .onTapGesture { model.activate(layer.id) }
+        .opacity(model.document.isShown(layer) ? 1 : 0.55)
+        .onTapGesture {
+            guard var g = gathering else { model.activate(layer.id); return }
+            // Colors come with their lines.
+            let lines = layer.colors ?? layer.id, both = Set(model.document.layers.filter { $0.id == lines || $0.colors == lines }.map(\.id))
+            if g.contains(layer.id) { g.subtract(both) } else { g.formUnion(both) }
+            gathering = g
+        }
         .contextMenu {
+            GroupMenu(model: model, layer: layer)
             Button("Rename", systemImage: "pencil") { name = layer.name; renaming = layer.id }
             Button("Duplicate", systemImage: "plus.square.on.square") { model.duplicateLayer(layer.id) }
             Button("Delete", systemImage: "trash", role: .destructive) { model.deleteLayer(layer.id) }
         }
+    }
+
+    private func gatherBar(_ g: Set<UUID>) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Tap the layers that belong together.").font(.caption).foregroundStyle(Theme.dim)
+            HStack(spacing: 8) {
+                Button { model.smoothly { gathering = nil } } label: {
+                    Text("Cancel").frame(maxWidth: .infinity, minHeight: 40).background(Theme.raised, in: RoundedRectangle(cornerRadius: 9))
+                }
+                Button {
+                    gathering = nil
+                    model.makeGroup(g)
+                } label: {
+                    Label(g.count < 2 ? "Group" : "Group \(g.count) Layers", systemImage: "folder").fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 40)
+                        .foregroundStyle(Theme.onAccent).background(Theme.accent, in: RoundedRectangle(cornerRadius: 9))
+                }
+                .disabled(g.isEmpty)
+                .opacity(g.isEmpty ? 0.4 : 1)
+                .accessibilityIdentifier("makeGroup")
+            }
+            .buttonStyle(PressStyle())
+        }
+        .font(.subheadline)
+        .padding(.vertical, 4)
+    }
+
+    private func groupRow(_ g: LayerGroup) -> some View {
+        let isActive = g.id == model.activeGroupID && gathering == nil, count = model.document.members(of: g.id).count
+        return HStack(spacing: 6) {
+            Button { model.toggleOpen(g.id) } label: {
+                Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.dim)
+                    .rotationEffect(.degrees(g.isOpen ? 90 : 0)).frame(width: 30, height: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle())
+            .accessibilityLabel(g.isOpen ? "Close \(g.name) list" : "Open \(g.name) list")
+            Image(systemName: g.isOpen ? "folder" : "folder.fill").foregroundStyle(g.label == 0 ? Theme.accent : Theme.labels[min(g.label, Theme.labels.count - 1)])
+            VStack(alignment: .leading, spacing: 1) {
+                Text(g.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text("\(count) layer\(count == 1 ? "" : "s"), \(Int((g.opacity * 100).rounded()))%").font(.caption2).foregroundStyle(Theme.dim).monospacedDigit()
+            }
+            Spacer(minLength: 0)
+            IconButton(title: g.isLocked ? "Unlock \(g.name)" : "Lock \(g.name)", symbol: g.isLocked ? "lock.fill" : "lock.open", size: 32) {
+                model.editGroup(g.id, "Lock Group") { $0.isLocked.toggle() }
+            }
+            .opacity(g.isLocked ? 1 : 0.45)
+            IconButton(title: g.isVisible ? "Hide \(g.name)" : "Show \(g.name)", symbol: g.isVisible ? "eye" : "eye.slash", size: 32) {
+                model.editGroup(g.id, "Show or Hide Group") { $0.isVisible.toggle() }
+            }
+        }
+        .padding(.leading, 2).padding(.trailing, 4)
+        .frame(height: 46)
+        .background(isActive ? Theme.accent.opacity(0.2) : Theme.raised, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(isActive ? Theme.accent : .clear, lineWidth: 1.5))
+        .contentShape(Rectangle())
+        .onTapGesture { if gathering == nil { model.activate(MotionTarget.group(g.id)) } }
+        .contextMenu {
+            Button("Rename", systemImage: "pencil") { name = g.name; renaming = g.id }
+            Button("Duplicate Group", systemImage: "plus.square.on.square") { model.duplicateGroup(g.id) }
+            Button("Ungroup", systemImage: "folder.badge.minus") { model.ungroup(g.id) }
+            Button("Delete Group and Layers", systemImage: "trash", role: .destructive) { model.deleteGroup(g.id) }
+        }
+    }
+
+    private func groupDetails(_ g: LayerGroup) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Theme.line.frame(height: 1)
+            LabeledSlider(title: "Opacity", value: Binding { g.opacity } set: { v in model.editLive { $0.editGroup(g.id) { $0.opacity = v } } }) { "\(Int(($0 * 100).rounded()))%" } onEnd: {
+                model.endLiveEdit("Group Opacity")
+            }
+            LabeledContent("Blend") {
+                Picker("Blend", selection: Binding { g.blend } set: { b in model.editGroup(g.id, "Blend Mode") { $0.blend = b } }) {
+                    ForEach(BlendMode.allCases) { Text($0.title).tag($0) }
+                }
+            }
+            LabeledContent("Label") {
+                Picker("Label", selection: Binding { g.label } set: { n in model.editGroup(g.id, "Group Label") { $0.label = n } }) {
+                    ForEach(Theme.labelNames.indices, id: \.self) { Text(Theme.labelNames[$0]).tag($0) }
+                }
+            }
+            Text("The Move tool and the Motion, Effects and Rig panels now work on the whole group. Tap a layer to work on just that one.")
+                .font(.caption).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
+            Theme.line.frame(height: 1)
+            Button("Rename", systemImage: "pencil") { name = g.name; renaming = g.id }
+            Button("Ungroup", systemImage: "folder.badge.minus") { model.ungroup(g.id) }
+            Button("Library", systemImage: "books.vertical") { showsLibrary = true }
+        }
+        .font(.footnote)
     }
 
     private func details(_ layer: AnimLayer) -> some View {
@@ -406,6 +518,24 @@ struct LayersPanel: View {
             Button("Rename", systemImage: "pencil") { name = layer.name; renaming = layer.id }
         }
         .font(.footnote)
+    }
+}
+
+/// Ways in and out of groups, for a layer's menu.
+struct GroupMenu: View {
+    let model: StudioModel
+    let layer: AnimLayer
+
+    var body: some View {
+        let others = model.document.allGroups.filter { $0.id != layer.group }
+        if others.isEmpty { Button("Put in a New Group", systemImage: "folder.badge.plus") { model.makeGroup([layer.id]) } } else {
+            Menu("Move to Group", systemImage: "folder") {
+                ForEach(others) { g in Button(g.name) { model.put(layer.id, in: g.id) } }
+                Divider()
+                Button("New Group", systemImage: "folder.badge.plus") { model.makeGroup([layer.id]) }
+            }
+        }
+        if layer.group != nil { Button("Take Out of Group", systemImage: "folder.badge.minus") { model.put(layer.id, in: nil) } }
     }
 }
 

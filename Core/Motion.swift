@@ -3,6 +3,11 @@ import Foundation
 /// A 2D transform with the same meaning as CGAffineTransform, usable without Apple frameworks.
 struct Affine: Equatable {
     var a = 1.0, b = 0.0, c = 0.0, d = 1.0, tx = 0.0, ty = 0.0
+    /// This one first, then the other.
+    func then(_ m: Affine) -> Affine {
+        if m == Affine() { return self }
+        return Affine(a: a * m.a + b * m.c, b: a * m.b + b * m.d, c: c * m.a + d * m.c, d: c * m.b + d * m.d, tx: tx * m.a + ty * m.c + m.tx, ty: tx * m.b + ty * m.d + m.ty)
+    }
     func apply(_ x: Double, _ y: Double) -> (x: Double, y: Double) { (a * x + c * y + tx, b * x + d * y + ty) }
 }
 
@@ -238,7 +243,10 @@ struct Camera: Codable, Hashable {
 }
 
 extension AnimDocument {
-    func layerMatrix(_ layer: AnimLayer, at frame: Double) -> Affine {
+    func layerMatrix(_ layer: AnimLayer, at frame: Double) -> Affine { ownMatrix(layer, at: frame).then(groupMatrix(layer.group, at: frame)) }
+
+    /// A layer's own movement, without its group's.
+    func ownMatrix(_ layer: AnimLayer, at frame: Double) -> Affine {
         guard let m = layer.motion, !m.isEmpty else { return Affine() }
         return m.matrix(at: frame, width: Double(width), height: Double(height))
     }

@@ -12,7 +12,7 @@ struct EffectsPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Picker("Effects on", selection: $model.stylesPicture) {
-                Text(model.activeLayer?.name ?? "Layer").tag(false)
+                Text(model.activeGroup?.name ?? model.activeLayer?.name ?? "Layer").tag(false)
                 Text("Whole Picture").tag(true)
             }
             .pickerStyle(.segmented)
@@ -34,7 +34,7 @@ struct EffectsPanel: View {
                 } label: { wide("Looks", "wand.and.stars", isMain: false) }
             }
             if model.activeEffects.isEmpty {
-                Text(model.stylesPicture ? "These change the finished picture, after the camera. The artwork underneath stays as you drew it." : "These change how this layer looks. The artwork underneath stays as you drew it.")
+                Text(model.stylesPicture ? "These change the finished picture, after the camera. The artwork underneath stays as you drew it." : model.activeGroupID != nil ? "These change the whole group as if it were one picture. The layers in it stay as they are." : "These change how this layer looks. The artwork underneath stays as you drew it.")
                     .font(.caption).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
             }
             ForEach(model.activeEffects) { e in

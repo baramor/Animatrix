@@ -590,6 +590,99 @@ final class StudioUITests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
+    /// Picking drawings by tapping and swiping, then moving, repeating and deleting them together.
+    func testSelectingDrawings() {
+        for _ in 0..<8 { app.buttons["Previous drawing"].firstMatch.tap() }
+        let all = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Drawing at frame '"))
+        XCTAssertTrue(all.firstMatch.waitForExistence(timeout: 10))
+        func row() -> [XCUIElement] {
+            let found = all.allElementsBoundByIndex, low = found.map(\.frame.midY).max() ?? 0
+            return found.filter { abs($0.frame.midY - low) < 8 }.sorted { $0.frame.minX < $1.frame.minX }
+        }
+        func count() -> String { app.staticTexts["pickedCount"].label }
+        let before = row().map(\.label)
+        XCTAssertGreaterThan(before.count, 4)
+        // Holding one offers to select it.
+        row()[1].press(forDuration: 0.9)
+        XCTAssertTrue(app.buttons["Select"].waitForExistence(timeout: 5), "holding a drawing offers to select it")
+        app.buttons["Select"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["pickedCount"].waitForExistence(timeout: 5))
+        XCTAssertEqual(count(), "1 drawing")
+        row()[2].tap()
+        XCTAssertEqual(count(), "2 drawings", "tapping adds one")
+        shot("picked")
+        // Dragging one takes both, without waiting.
+        let a = row()[1].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), wide = row()[1].frame.width
+        a.press(forDuration: 0.02, thenDragTo: a.withOffset(CGVector(dx: wide * 2 + 8, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.3)
+        sleep(1)
+        let moved = row()
+        XCTAssertEqual(moved.count, before.count, "none are lost")
+        XCTAssertFalse(moved[1].isSelected, "another drawing took their place")
+        XCTAssertEqual(moved.filter(\.isSelected).count, 2, "both are still picked")
+        shot("picked_moved")
+        app.buttons["Undo"].firstMatch.tap()
+        sleep(1)
+        XCTAssertEqual(row().map(\.label), before, "one undo puts both back")
+        // A swipe from an unpicked one picks what it passes.
+        let b = row()[3].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        b.press(forDuration: 0.02, thenDragTo: row()[5].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), withVelocity: .slow, thenHoldForDuration: 0.2)
+        sleep(1)
+        XCTAssertEqual(count(), "5 drawings", "swiping picks what it passes")
+        shot("swiped")
+        app.buttons["Repeat cycle"].firstMatch.tap()
+        app.buttons["Once More"].firstMatch.tap()
+        sleep(1)
+        XCTAssertGreaterThanOrEqual(row().count, before.count, "the cycle is repeated")
+        XCTAssertEqual(count(), "5 drawings")
+        shot("repeated")
+        app.buttons["Undo"].firstMatch.tap()
+        app.buttons["Delete drawings"].firstMatch.tap()
+        sleep(1)
+        XCTAssertEqual(row().count, before.count - 5, "all five are gone")
+        app.buttons["Done selecting"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Add drawing"].waitForExistence(timeout: 5))
+        shot("picking_done")
+    }
+
+    /// Two layers become a group with its own row, keys, effects and rig.
+    func testLayerGroups() {
+        app.buttons["Group layers"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["makeGroup"].waitForExistence(timeout: 5))
+        let eyes = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Lock '")).allElementsBoundByIndex
+        XCTAssertGreaterThan(eyes.count, 1)
+        // The layer picked already stays; the others join.
+        for e in eyes.dropFirst() { e.coordinate(withNormalizedOffset: CGVector(dx: -2.5, dy: 0.5)).tap() }
+        shot("gathering")
+        app.buttons["makeGroup"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Close Group 1"].waitForExistence(timeout: 5), "the group has its own row on the timeline")
+        shot("grouped")
+        app.buttons["Move and animate"].tap()
+        app.buttons["Motion"].firstMatch.tap()
+        app.buttons["Add Key"].firstMatch.tap()
+        for _ in 0..<5 { app.buttons["Forward one frame"].tap() }
+        at(0.35, 0.35).press(forDuration: 0.05, thenDragTo: at(0.42, 0.3))
+        XCTAssertTrue(app.buttons["Delete Key"].waitForExistence(timeout: 5), "dragging the group made a key")
+        shot("group_moved")
+        app.buttons["Motion"].firstMatch.tap()
+        app.buttons["Effects"].firstMatch.tap()
+        openMenu("Add Effect", "Drop Shadow")
+        sleep(1)
+        shot("group_effect")
+        app.buttons["Effects"].firstMatch.tap()
+        app.buttons["Rig"].firstMatch.tap()
+        app.buttons["Person Skeleton"].firstMatch.tap()
+        sleep(1)
+        shot("group_rig")
+        app.buttons["Close Group 1"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Open Group 1"].waitForExistence(timeout: 5))
+        sleep(1)
+        shot("group_closed")
+        app.buttons["Play"].tap()
+        sleep(1)
+        app.buttons["Stop"].tap()
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
     /// Hold to delete, and scrub by swiping anywhere on the tracks.
     func testTimelineTouchSound() {
         let playhead = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Playhead, frame'")).firstMatch

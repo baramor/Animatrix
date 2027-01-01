@@ -15,12 +15,13 @@ extension Effect {
 }
 
 extension StudioModel {
-    var effectOwner: EffectOwner { stylesPicture ? .picture : .layer(activeLayerID) }
+    var effectOwner: EffectOwner { stylesPicture ? .picture : activeGroupID.map { .group($0) } ?? .layer(activeLayerID) }
     var activeEffects: [Effect] { document.effects(of: effectOwner) }
 
     func editEffects(_ name: String, live: Bool = false, _ change: (inout [Effect]) -> Void) {
         let owner = effectOwner
-        if !stylesPicture, let l = activeLayer, l.isLocked { show("“\(l.name)” is locked."); return }
+        if !stylesPicture, activeGroupID == nil, let l = activeLayer, document.isLocked(l) { show("“\(l.name)” is locked."); return }
+        if !stylesPicture, let g = activeGroup, g.isLocked { show("“\(g.name)” is locked."); return }
         var list = document.effects(of: owner)
         change(&list)
         let new = list

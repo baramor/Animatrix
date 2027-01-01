@@ -42,7 +42,7 @@ extension StudioModel {
         guard let l = activeLayer else { return "Pick a layer first." }
         if l.isVideo { return "A video already has every frame." }
         if l.isVector { return "Vector drawings don't need this: turn on Morph in the Shapes panel instead." }
-        if l.isLocked { return "“\(l.name)” is locked." }
+        if document.isLocked(l) { return "“\(l.name)” is locked." }
         guard let i = l.exposureIndex(at: currentFrame) else { return "Move the playhead onto a drawing." }
         guard i + 1 < l.exposures.count else { return "This needs another drawing after this one." }
         let a = l.exposures[i].drawing, b = l.exposures[i + 1].drawing

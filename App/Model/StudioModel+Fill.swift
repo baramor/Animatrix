@@ -44,7 +44,7 @@ extension StudioModel {
         let isUnder = layer.colors != nil || (fillsUnder && kind.isEmpty && !layer.alphaLock)
         if !isUnder && fillScope == .one { fillPage(x, y, layer, gap: gap); return }
         if layer.colors != nil && !kind.isEmpty { show("That spot is painted on “\(lines.name)”. Pick that layer to change its color."); return }
-        if let c = document.colorLayer(for: lines.id), isUnder, document.layers[c].isLocked { show("“\(document.layers[c].name)” is locked."); return }
+        if let c = document.colorLayer(for: lines.id), isUnder, document.isLocked(document.layers[c]) { show("“\(document.layers[c].name)” is locked."); return }
 
         let tuck = isUnder ? max(3, Int((5 * size).rounded())) : 1, tolerance = fillTolerance
         let map = AreaMap(home, kind: kind, tolerance: tolerance, gap: gap)
@@ -130,6 +130,7 @@ extension StudioModel {
             only.opacity = 1
             only.blend = .normal
             only.isClipped = false
+            only.group = nil
             seen.layers = [only]
         }
         // Look at the page from inside the layer, so the fill lands where the lines appear.

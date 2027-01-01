@@ -37,7 +37,7 @@ extension StudioModel {
         guard let l = activeLayer else { return "Pick a layer first." }
         if l.isVector { return "Details have to be on a painted layer. Vector shapes can be copied to each drawing instead." }
         if l.isVideo { return "Pick the layer your details are on." }
-        if l.isLocked { return "“\(l.name)” is locked." }
+        if document.isLocked(l) { return "“\(l.name)” is locked." }
         guard let e = activeExposure, !renderer.isEmpty(e.drawing) else { return "Draw some details on this frame first." }
         guard let n = carryBase else { return "Put your details on a layer above the drawings they belong to." }
         let base = document.layers[n]
