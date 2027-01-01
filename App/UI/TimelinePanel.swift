@@ -594,8 +594,8 @@ private struct ExposureBlock: View {
         let width = CGFloat(exposure.length) * cell
         let beside = isStart ? layer.exposures.last { $0.end <= exposure.start } : layer.exposures.first { $0.start >= exposure.end }
         let gap: CGFloat = isStart ? CGFloat(exposure.start - (beside?.end ?? 0)) * cell : beside.map { CGFloat($0.start - exposure.end) * cell } ?? .infinity
-        // A neighbor right beside it keeps most of itself.
-        let room = gap + (beside.map { min(9, CGFloat($0.length) * cell * 0.35) } ?? 0)
+        // A neighbor right beside it keeps half of itself to tap.
+        let room = gap + (beside.map { min(12, CGFloat($0.length) * cell * 0.5) } ?? 0)
         let frames = { (points: Double) in Int((points / cell).rounded()) }
         return EdgeHandle(model: model, inside: min(12, width * 0.35), outside: min(24, room), isStart: isStart,
                           label: (isStart ? "Start of drawing at frame " : "Length of drawing at frame ") + "\(exposure.start + 1)", canPin: true,

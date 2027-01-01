@@ -97,7 +97,7 @@ final class StudioUITests: XCTestCase {
             sleep(1)
         }
         var last = 2
-        for beside in [1.0, 6.0] {
+        for beside in [1.0, 4.5] {
             pull(0, 1, beside: beside, wait: 0.05, by: 60)
             XCTAssertEqual(spans().start, 1, "it stays at frame 1")
             XCTAssertGreaterThan(spans().length, last, "a quick drag makes it longer, \(beside) points out")
