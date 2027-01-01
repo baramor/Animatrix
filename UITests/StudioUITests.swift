@@ -656,6 +656,7 @@ final class StudioUITests: XCTestCase {
         app.buttons["makeGroup"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Close Group 1"].waitForExistence(timeout: 5), "the group has its own row on the timeline")
         shot("grouped")
+        app.buttons["Close Layers"].firstMatch.tap()
         app.buttons["Move and animate"].tap()
         app.buttons["Motion"].firstMatch.tap()
         app.buttons["Add Key"].firstMatch.tap()

@@ -2,13 +2,15 @@
 
 A native 2D animation studio for iPad (iPadOS 17 or later), written in Swift, SwiftUI and Metal.
 
-## What works in this version (1.4)
+## What works in this version (1.5)
 
 This covers phases 1 to 3 of the plan, phase 4 apart from the items listed below, phases 5 and 7, and phase 6. Everything on screen is meant to do something; there are no placeholder buttons.
 
 - **Drawing:** fifteen brushes, including smudge and blur, and an eraser with pressure, tilt, grain, wet edges, scatter and stabilization; editable and duplicable brushes; fill, eyedropper, line, rectangle, ellipse; lasso with move, scale, rotate and flip; symmetry, grid, and one, two and three point perspective guides that strokes can follow; QuickShape, which turns a held stroke into a clean line, arc, circle, triangle or rectangle; shapes whose points can be moved after drawing; copy, cut and paste between drawings, films and other apps; brush tips from photos, files or drawings.
 - **Layers:** opacity, 12 blend modes, clipping, masks, alpha lock, locking, color labels.
+- **Groups:** layers gathered into a group move, fade, blend and take effects as one picture, with movement keys of their own; one skeleton can bend every layer in the group, with the choice of which layers and which bones.
 - **Timeline:** holds, drag to move or stretch, add, duplicate, copy and paste, split, retime on ones to fours, linked repeating cycles, playback range, speed, loop, skipped-frame count.
+- **Selecting drawings:** tap or swipe to pick several, on any number of layers, then drag them all while the others make room, or repeat, duplicate, copy, retime, reverse or delete them together.
 - **Vector layers:** pressure-sensitive strokes that stay editable, a pen tool, point and handle editing, solid and gradient fills, variable line width, morphs between drawings with easing, conversion to painted layers, and SVG export.
 - **Rigging:** bones in painted or vector drawings, limbs that bend when a hand or foot is dragged, planted feet, turn limits, linked bones, automatic weights with hand painting, several layers on one rig, a person skeleton, ready-made movements, saved poses, and rigs that can be reused in other films.
 - **Sound:** import and voice recording, waveform tracks, trimming, splitting, fades and volume, scrubbing by ear, playback locked to the picture at every speed, and sound in MP4 and MOV exports.

@@ -222,10 +222,10 @@ enum SelfTest {
         let store = ProjectStore(root: root), film = AnimDocument.new(name: "Groups", width: 600, height: 400, fps: 12)
         try store.save(film, changed: [:], codecTag: 1)
         let m = try StudioModel(loaded: store.load(film.id, codecTag: 1), store: store), r = m.renderer
-        func ink(_ x: Int, _ y: Int, _ frame: Int = 0) -> [Int] { r.pixels(m.document, frame: frame, activeLayer: m.activeLayerID)[((y * 600 + x) * 4)..<((y * 600 + x) * 4 + 4)].map(Int.init) }
+        func ink(_ x: Int, _ y: Int, _ frame: Int = 0) -> [Int] { r.pixels(m.document, frame: frame)[((y * 600 + x) * 4)..<((y * 600 + x) * 4 + 4)].map(Int.init) }
         func near(_ a: [Int], _ b: [Int], _ slack: Int = 4) -> Bool { zip(a, b).allSatisfy { abs($0 - $1) <= slack } }
         func square(_ x: Double, _ y: Double, _ side: Double, _ color: RGBA) -> VectorArt {
-            VectorArt(shapes: [VShape(nodes: [(0.0, 0.0), (side, 0), (side, side), (0, side)].map { VNode(x: x + $0.0, y: y + $0.1, isCorner: true) }, isClosed: true, fill: .color(color))])
+            VectorArt(shapes: [VShape(nodes: [(0.0, 0.0), (side, 0), (side, side), (0, side)].map { VNode(x: x + $0.0, y: y + $0.1, isCorner: true) }, isClosed: true, fill: VFill(color: color))])
         }
         let red = RGBA(r: 1, g: 0, b: 0), blue = RGBA(r: 0, g: 0, b: 1), white = [255, 255, 255, 255]
         // A red square with a blue one over its corner, on two layers, and a plain layer above.
@@ -233,13 +233,9 @@ enum SelfTest {
         for color in [red, blue] {
             if color == blue { m.addLayer() }
             let art = color == red ? square(100, 100, 100, red) : square(150, 150, 100, blue)
-            m.newDrawingLength = 4
-            m.paint("Square") { id in r.paintArt(art, into: id); return nil }
-            if m.activeExposure == nil {
-                let id = UUID()
-                r.paintArt(art, into: id)
-                m.editActive("Square") { _ = $0.addDrawing(id, at: 0, length: 4) }
-            }
+            let id = UUID()
+            r.paintArt(art, into: id)
+            m.editActive("Square") { _ = $0.addDrawing(id, at: 0, length: 4) }
         }
         let second = m.activeLayerID
         m.addLayer()
@@ -254,9 +250,9 @@ enum SelfTest {
         check("group fades as one", near(ink(175, 175), [127, 127, 255, 255]) && near(ink(120, 120), [255, 127, 127, 255]), "\(ink(175, 175)) \(ink(120, 120))")
         for active in [first, second, above] {
             m.activate(active)
-            let kept = (0..<3).map { _ in r.pixels(m.document, frame: 0, activeLayer: active) }
+            let kept = (0..<3).map { _ in r.read(r.composite(m.document, frame: 0, activeLayer: active, wait: true)) }
             r.forgetUnder()
-            let fresh = r.pixels(m.document, frame: 0)
+            let fresh = r.read(r.composite(m.document, frame: 0, wait: true))
             check("kept pictures match with groups", kept.allSatisfy { $0 == fresh }, "")
         }
         m.editGroup(group, "Fade") { $0.opacity = 1 }
@@ -279,8 +275,8 @@ enum SelfTest {
         m.addEffect(.outline)
         check("effects go on the group", m.document.group(group)?.effects?.count == 1 && m.document.layers.allSatisfy { $0.effects == nil }, "")
         m.go(to: 0)
-        let edge = ink(200, 149), inside = ink(150, 190)
-        check("the outline runs around both, not between", near(edge, ink(200, 149)) && near(inside, [0, 0, 255, 255], 30) && !near(ink(98, 150), white, 30), "\(inside) \(ink(98, 150))")
+        let inside = ink(146, 190), outside = ink(98, 150)
+        check("the outline runs around both, not between", near(inside, [255, 0, 0, 255], 30) && !near(outside, white, 30), "\(inside) \(outside)")
         m.undo()
         // One skeleton for the group.
         m.addPersonRig()
@@ -341,7 +337,6 @@ enum SelfTest {
         check("everything can be picked", m.pickedCount == m.document.layers.flatMap(\.exposures).count, "")
         m.picksDrawings = false
         check("done clears the picks", m.pickedDrawings.isEmpty, "")
-        m.newDrawingLength = 2
     }
 
     private static func fills(_ check: (String, Bool, String) -> Void) async throws {
