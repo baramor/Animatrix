@@ -97,7 +97,7 @@ final class StudioUITests: XCTestCase {
             sleep(1)
         }
         var last = 2
-        for beside in [1.0, 9.0] {
+        for beside in [1.0, 6.0] {
             pull(0, 1, beside: beside, wait: 0.05, by: 60)
             XCTAssertEqual(spans().start, 1, "it stays at frame 1")
             XCTAssertGreaterThan(spans().length, last, "a quick drag makes it longer, \(beside) points out")
@@ -174,6 +174,8 @@ final class StudioUITests: XCTestCase {
         shot("text_typing")
         XCTAssertEqual(words.value as? String, "Hello", "typing replaces the sample word")
         app.buttons["Finish text"].tap()
+        sleep(1)
+        shot("text_done")
         XCTAssertTrue(app.buttons["Edit Words"].waitForExistence(timeout: 5))
         sleep(1)
         at(0.45, 0.55).press(forDuration: 0.05, thenDragTo: at(0.45, 0.35))

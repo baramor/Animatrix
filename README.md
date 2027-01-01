@@ -2,11 +2,11 @@
 
 A native 2D animation studio for iPad (iPadOS 17 or later), written in Swift, SwiftUI and Metal.
 
-## What works in this version (1.1.1)
+## What works in this version (1.2)
 
 This covers phases 1 to 3 of the plan, phase 4 apart from the items listed below, phases 5 and 7, and phase 6. Everything on screen is meant to do something; there are no placeholder buttons.
 
-- **Drawing:** fifteen brushes, including smudge and blur, and an eraser with pressure, tilt, grain, wet edges, scatter and stabilization; editable and duplicable brushes; fill, eyedropper, line, rectangle, ellipse; lasso with move, scale, rotate and flip; symmetry, grid, and one, two and three point perspective guides that strokes can follow; QuickShape, which turns a held stroke into a clean line, arc, circle, triangle or rectangle; brush tips from photos, files or drawings.
+- **Drawing:** fifteen brushes, including smudge and blur, and an eraser with pressure, tilt, grain, wet edges, scatter and stabilization; editable and duplicable brushes; fill, eyedropper, line, rectangle, ellipse; lasso with move, scale, rotate and flip; symmetry, grid, and one, two and three point perspective guides that strokes can follow; QuickShape, which turns a held stroke into a clean line, arc, circle, triangle or rectangle; shapes whose points can be moved after drawing; copy, cut and paste between drawings, films and other apps; brush tips from photos, files or drawings.
 - **Layers:** opacity, 12 blend modes, clipping, masks, alpha lock, locking, color labels.
 - **Timeline:** holds, drag to move or stretch, add, duplicate, copy and paste, split, retime on ones to fours, linked repeating cycles, playback range, speed, loop, skipped-frame count.
 - **Vector layers:** pressure-sensitive strokes that stay editable, a pen tool, point and handle editing, solid and gradient fills, variable line width, morphs between drawings with easing, conversion to painted layers, and SVG export.
@@ -18,6 +18,9 @@ This covers phases 1 to 3 of the plan, phase 4 apart from the items listed below
 - **Carry Forward:** details drawn on one drawing follow it through the others, squashing, stretching, turning, rolling or bending with it, on a layer of their own; fix one by hand and carry on from there.
 - **Draw over video:** a clip from Photos or Files becomes a guide layer, frame by frame, left out of the finished film. Any layer can be a guide.
 - **Film colors:** named colors that can be changed in every drawing of a scene or the whole film at once.
+- **Text:** words on their own layer in any font, with size, spacing, outline, gradient, scaling and turning, editable later or turned into shapes.
+- **Simplify points:** thins out the points of shapes at any time, for picked shapes, a drawing or a whole layer, with a live preview.
+- **Timeline edges:** drag either end of a drawing. A quick drag takes its neighbors along; resting first leaves them where they are.
 - **Backups:** whole films, or everything, in one file that can be kept in iCloud Drive and restored on any iPad.
 - **In-betweens:** draws the frames between two painted drawings by matching and bending their parts, as ordinary drawings you can touch up.
 - **Tracing:** turns painted drawings into editable vector shapes, with a live preview.

@@ -20,6 +20,25 @@ extension CanvasUIView {
         vectorAction = .text(c, page: pagePoint(p))
     }
 
+    /// Words low on the page would be typed behind the keyboard, so slide the page up meanwhile.
+    @objc func keyboardCame(_ note: Notification) {
+        guard viewBeforeTyping == nil, let s = model.editedText, let window, let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        let top: CGFloat = 160, bottom = convert(window.convert(end, from: nil), from: window).minY
+        let ys = s.nodes.map { CGPoint(x: $0.x, y: $0.y).applying(art).y }
+        guard bottom > top + 40, bottom < bounds.height + 1, let low = ys.max(), let high = ys.min(), low > bottom - 8 || high < top else { return }
+        let was = view, now = was.concatenating(CGAffineTransform(translationX: 0, y: (top + bottom - low - high) / 2))
+        viewBeforeTyping = (was, now, isFitted)
+        isFitted = false
+        setView(now)
+    }
+
+    /// Puts the page back, unless it was moved by hand since.
+    func settleAfterTyping() {
+        guard let v = viewBeforeTyping else { return }
+        viewBeforeTyping = nil
+        if v.now == view { isFitted = v.wasFitted; setView(v.was) }
+    }
+
     /// Takes hold of a corner, the knob or the inside of a box of text.
     func beginBox(_ s: VShape, at p: CGPoint, _ c: CGPoint) -> Bool {
         guard s.nodes.count == 4 else { return false }

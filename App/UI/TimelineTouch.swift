@@ -59,6 +59,7 @@ struct EdgeHandle: View {
     @State private var began: Date?
     @State private var isPinned = false
     @State private var rest: CGFloat?
+    @State private var restAt = Date.distantPast
     @State private var far = 0.0
     @State private var timer: Task<Void, Never>?
     static let pinTime = 0.4
@@ -86,7 +87,7 @@ struct EdgeHandle: View {
                 if began == nil { began = Date(); model.stop() }
                 model.isTimelineBusy = true
                 far = Double($0.translation.width)
-                if canPin && !isPinned { watch($0.translation.width) }
+                if canPin { watch($0.translation.width, $0.time) }
                 drag(far, isPinned)
             }
             .onEnded { v in
@@ -111,9 +112,15 @@ struct EdgeHandle: View {
     }
 
     /// Starts the wait again whenever the finger moves on.
-    private func watch(_ x: CGFloat) {
+    private func watch(_ x: CGFloat, _ time: Date) {
         if let rest, abs(rest - x) < 5 { return }
+        // A busy iPad can hear late that the finger had already moved on, so its own clock decides.
+        if isPinned {
+            guard time.timeIntervalSince(restAt) < Self.pinTime else { return }
+            isPinned = false
+        }
         rest = x
+        restAt = time
         timer?.cancel()
         timer = Task { @MainActor in
             try? await Task.sleep(for: .seconds(Self.pinTime))

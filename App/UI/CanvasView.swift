@@ -16,8 +16,8 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     let model: StudioModel
     private var link: CADisplayLink?
     /// Canvas pixels to view points.
-    private var view = CGAffineTransform.identity
-    private var isFitted = true
+    var view = CGAffineTransform.identity
+    var isFitted = true
     private var lastSize = CGSize.zero
     private var shown: MTLTexture?
 
@@ -45,6 +45,8 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
     var vectorMoved = false
     private var lasso: [CGPoint] = []
     private var toolBeforeEraser = Tool.brush
+    /// How the page sat before it made room for the keyboard, and how it sat after.
+    var viewBeforeTyping: (was: CGAffineTransform, now: CGAffineTransform, wasFitted: Bool)?
 
     private let outline = CAShapeLayer()
     private let handles = CAShapeLayer()
@@ -145,6 +147,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
         addInteraction(pencil)
         setNavigationTouches(fingerDraws: model.fingerDraws)
         model.fitCanvas = { [weak self] in self?.fit() }
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardCame), name: UIResponder.keyboardDidShowNotification, object: nil)
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("Created in code only") }
@@ -191,6 +194,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
 
     private func draw() {
         model.tick()
+        if viewBeforeTyping != nil, model.textEdit == nil { settleAfterTyping() }
         if canQuickShape { checkForHold() }
         if model.quickEdit != nil { model.showQuickEdit() }
         if strokeDirty, isSmearing {
@@ -417,7 +421,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate, UIPencilInteracti
 
     // MARK: Zoom and pan
 
-    private func setView(_ t: CGAffineTransform) {
+    func setView(_ t: CGAffineTransform) {
         view = t
         model.viewDirty = true
         let percent = Int((hypot(t.a, t.b) * metalLayer.contentsScale * 100).rounded())
