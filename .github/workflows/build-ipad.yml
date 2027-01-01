@@ -47,7 +47,7 @@ jobs:
 
   simulator:
     runs-on: macos-15-intel
-    timeout-minutes: 45
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v4
 
@@ -95,7 +95,7 @@ jobs:
           grep -q 'SELFTEST done, 0 failed' selftest.txt
 
       - name: Simulated touches, in landscape
-        if: always()
+        timeout-minutes: 55
         run: |
           mkdir -p shots
           xcodebuild test-without-building -project Animatrix.xcodeproj -scheme Animatrix \

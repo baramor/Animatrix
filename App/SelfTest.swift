@@ -241,7 +241,7 @@ enum SelfTest {
         m.color = RGBA(r: 0, g: 0, b: 0)
         for n in 0..<6 {
             m.go(to: n * 2)
-            let c = middle(n), gap = [0.1, 0, 0.15, 0.12, 0, 0][n], radius = 62 + Double(n) * 2
+            let c = middle(n), gap = [0.1, 0, 0.11, 0.09, 0, 0][n], radius = 62 + Double(n) * 2
             var nodes = (0...70).map { i -> VNode in
                 let a = gap + Double(i) / 70 * (2 * .pi - 2 * gap), d = radius + 3 * sin(a * 5 + Double(n))
                 return VNode(x: c.x + d * cos(a), y: c.y + d * sin(a), isCorner: true)
