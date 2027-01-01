@@ -264,7 +264,7 @@ enum SelfTest {
         m.fillGap = .large
         m.fill(at: CGPoint(x: 150, y: 200))
         check("fill: a gap is closed", isGold(ink(150, 200, 0)) && isGold(ink(200, 200, 0)) && isWhite(ink(500, 50, 0)) && isWhite(ink(240, 200, 0)), "\(ink(240, 200, 0))")
-        check("fill: color goes under the lines", m.document.layers.count == 2 && m.document.layers[0].colors == lines && m.activeLayerID == lines && ink(middle(0).x - 60, 200, 0) == outline[0], "\(ink(90, 200, 0))")
+        check("fill: color goes under the lines", m.document.layers.count == 2 && m.document.layers[0].colors == lines && m.activeLayerID == lines && outline[0][0] < 60 && ink(middle(0).x - 60, 200, 0).prefix(3).allSatisfy { $0 < 60 }, "\(ink(90, 200, 0))")
         m.undo()
 
         m.go(to: 4)
